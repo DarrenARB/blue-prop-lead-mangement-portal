@@ -188,6 +188,20 @@ async function sync(actor: Actor) {
       }
     }
   }
+  // connected lemlist users that aren't in this lemlist team any more (e.g. the API key was changed to another team):
+  // their numbers can't send through this key, so mark them removed instead of leaving an old "ok" showing
+  const present = new Set(senders.map((s) => s.userId));
+  for (const uid of ids) {
+    if (present.has(uid)) continue;
+    await db.from("lemlist_users").update({ diagnostics: [{ type: "error", code: "not_in_this_lemlist_team", message: "This lemlist user isn’t in the team the API key belongs to." }], synced_at: now }).eq("id", uid);
+    const { data: gone } = await db.from("whatsapp_numbers").select("id, status, phone_last4, profile_label").eq("lemlist_user_id", uid).neq("status", "removed");
+    for (const g of gone ?? []) {
+      await db.from("whatsapp_numbers").update({ status: "removed", status_changed_at: now, last_checked_at: now }).eq("id", g.id);
+      await db.from("number_events").insert({ number_id: g.id, kind: "status_change", from_status: g.status, to_status: "removed" });
+      changes.push(`${label(g.phone_last4, g.id)}: its lemlist user isn’t in this lemlist team`);
+      await raiseAlert(g.id, g.phone_last4, g.profile_label, g.status, "removed");
+    }
+  }
   await db.from("lemlist_connection").update({ status: "ok", last_error: null, checked_at: now, last_sync_at: now }).eq("id", 1);
   if (changes.length) await audit(actor, "numbers", `lemlist sync: ${changes.join("; ")}`);
   return { numbers, changes };
