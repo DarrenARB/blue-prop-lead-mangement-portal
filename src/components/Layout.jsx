@@ -89,11 +89,12 @@ export default function Layout() {
       { to: "/lemlist", label: isAdmin ? "lemlist & numbers" : "WhatsApp numbers", icon: ICONS.phone, show: canSeeNumbers,
         badge: attention.bad || attention.phone ? { n: attention.bad + attention.phone, tone: attention.bad ? "bad" : "warn",
           label: [attention.bad && `${attention.bad} number${attention.bad > 1 ? "s" : ""} need attention`, attention.phone && `${attention.phone} phone number${attention.phone > 1 ? "s" : ""} needed`].filter(Boolean).join(", ") } : null },
-      { to: "/plan", label: "Job card", icon: ICONS.plan, show: isAdmin },
+      { to: "/plan", label: "Job card", icon: ICONS.plan, show: isAdmin, present: true },
       { to: "/audit", label: "Audit log", icon: ICONS.audit, show: isAdmin },
     ] },
   ].map((sec) => ({ ...sec, items: sec.items.filter((i) => i.show) }))
-    .filter((sec) => !present || sec.key === "main" || sec.key === "work") // present mode: Home + Work only
+    // present mode: Home, the Work pages and the Job card only
+    .map((sec) => (!present || sec.key === "main" || sec.key === "work" ? sec : { ...sec, items: sec.items.filter((i) => i.present) }))
     .filter((sec) => sec.items.length);
 
   // A badge pulses when its number goes up, so a change is noticed; the tab title shows the total.
