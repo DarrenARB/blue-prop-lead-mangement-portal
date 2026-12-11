@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
-import { ago, contactAddress } from "../lib/format";
+import { NUMBER_STATUS, ago, contactAddress } from "../lib/format";
 import { Badge, Empty, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
 import AgentFilter, { useAgentFilter } from "../components/AgentFilter";
 
@@ -51,7 +51,7 @@ export default function Campaigns() {
     (async () => {
       try {
         const [camps, leads, people] = await Promise.all([
-          supabase.from("campaigns").select("id, name, goal, status, wizard_step, agent_id, branch_id, updated_at, launched_at, brief, schedule, is_demo").order("updated_at", { ascending: false }).then(must),
+          supabase.from("campaigns").select("id, name, goal, status, wizard_step, agent_id, number_id, branch_id, updated_at, launched_at, brief, schedule, is_demo").order("updated_at", { ascending: false }).then(must),
           supabase.from("leads").select("campaign_id").then(must),
           supabase.from("profiles").select("id, full_name").then(must),
         ]);
@@ -81,7 +81,7 @@ export default function Campaigns() {
   const canDeleteAll = picked.length > 0 && picked.every((c) => c.status === "draft" && canDuplicate(c, profile, isAdmin));
 
   async function reload() {
-    const camps = await supabase.from("campaigns").select("id, name, goal, status, wizard_step, agent_id, branch_id, updated_at, launched_at, brief, schedule, is_demo").order("updated_at", { ascending: false }).then(must);
+    const camps = await supabase.from("campaigns").select("id, name, goal, status, wizard_step, agent_id, number_id, branch_id, updated_at, launched_at, brief, schedule, is_demo").order("updated_at", { ascending: false }).then(must);
     setRows((prev) => (camps ?? []).map((c) => ({ ...c, leads: prev?.find((p) => p.id === c.id)?.leads ?? 0, agent: prev?.find((p) => p.agent_id === c.agent_id)?.agent ?? "—" })));
   }
   async function duplicateMany() {
@@ -89,7 +89,7 @@ export default function Campaigns() {
     if (!window.confirm(`Make a draft copy of each of the ${picked.length} campaigns? Leads aren’t copied.`)) return;
     setBusy("dup");
     try {
-      for (const c of picked) await copyCampaign(c, { name: `Copy of ${c.name}`.slice(0, 120), agentId: c.agent_id });
+      for (const c of picked) await copyCampaign(c, { name: `Copy of ${c.name}`.slice(0, 120), agentId: c.agent_id, numberId: c.number_id });
       toast(`${picked.length} draft copies made. They’re in Drafts.`);
       setSel(new Set()); await reload(); setView("draft");
     } catch (e) { toast(e.message, "bad"); }
@@ -195,7 +195,9 @@ export default function Campaigns() {
 }
 
 // Only agents with a WhatsApp number linked on lemlist & numbers can have campaigns: the number is what it sends from.
-// While "Test without WhatsApp" is on (Super Admins), agents without a number are offered too, marked as test only.
+// The sending number is chosen per campaign, and only that number sends. Each option is a WhatsApp number linked to
+// an agent (the agent gets the replies). While "Test without WhatsApp" is on (Super Admins), agents without a number
+// are offered too, marked test only.
 async function agentsWithNumbers(isSuperAdmin) {
   const [a, nums, st] = await Promise.all([
     supabase.from("profiles").select("id, full_name, branch_id").eq("role", "agent").eq("status", "active").order("full_name").then(must),
@@ -203,14 +205,19 @@ async function agentsWithNumbers(isSuperAdmin) {
     supabase.from("settings").select("test_without_whatsapp").eq("id", 1).single().then(must),
   ]);
   const live = (nums ?? []).filter((n) => n.agent_id && n.status !== "removed");
-  const has = (x) => live.some((n) => n.agent_id === x.id);
+  const agentsById = Object.fromEntries((a ?? []).map((x) => [x.id, x]));
   const test = !!st?.test_without_whatsapp && isSuperAdmin;
-  const ready = (a ?? []).filter((x) => test || has(x)).map((x) => ({ ...x, testOnly: !has(x) }));
-  return { ready, without: (a ?? []).filter((x) => !has(x)), test };
+  const options = live.filter((n) => agentsById[n.agent_id]).map((n) => ({
+    key: n.id, number_id: n.id, agent_id: n.agent_id, agent: agentsById[n.agent_id].full_name,
+    label: `${n.phone_last4 ? `Number ending ${n.phone_last4}` : n.profile_label || n.id} · ${agentsById[n.agent_id].full_name}${n.status === "ok" ? "" : ` (${NUMBER_STATUS[n.status]?.[0] ?? n.status})`}`,
+  })).sort((x, y) => x.label.localeCompare(y.label));
+  const without = (a ?? []).filter((x) => !live.some((n) => n.agent_id === x.id));
+  if (test) options.push(...without.map((x) => ({ key: `agent:${x.id}`, number_id: null, agent_id: x.id, agent: x.full_name, label: `${x.full_name} · no number (test only)` })));
+  return { options, without, test };
 }
-async function myNumberLinked(id) {
+async function myNumber(id) {
   const nums = await supabase.rpc("list_whatsapp_numbers").then(must);
-  return (nums ?? []).some((n) => n.agent_id === id && n.status !== "removed");
+  return (nums ?? []).find((n) => n.agent_id === id && n.status !== "removed") ?? null;
 }
 function NoNumberNote({ isAdmin, without, self }) {
   return (
@@ -226,37 +233,37 @@ function NoNumberNote({ isAdmin, without, self }) {
 function NewCampaign({ onClose }) {
   const { profile, isAdmin, isFinLink } = useAuth();
   const nav = useNavigate();
-  const [agents, setAgents] = useState(null); // { ready, without } for admins; { self: bool } for agents
-  const [f, setF] = useState({ name: "", goal: "valuation", agent_id: isAdmin ? "" : profile.id });
+  const [opts, setOpts] = useState(null); // admins: { options, without, test }; agents: { mine }
+  const [f, setF] = useState({ name: "", goal: "valuation", key: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    (isAdmin ? agentsWithNumbers(isFinLink) : myNumberLinked(profile.id).then((ok) => ({ self: ok })))
-      .then((r) => { setAgents(r); if (isAdmin && r.ready.length === 1) setF((x) => ({ ...x, agent_id: r.ready[0].id })); })
+    (isAdmin ? agentsWithNumbers(isFinLink) : myNumber(profile.id).then((n) => ({ mine: n })))
+      .then((r) => { setOpts(r); if (isAdmin && r.options.length === 1) setF((x) => ({ ...x, key: r.options[0].key })); })
       .catch(setError);
   }, [isAdmin, isFinLink, profile.id]);
 
-  const canCreate = agents && (isAdmin ? agents.ready.length > 0 : agents.self);
+  const canCreate = opts && (isAdmin ? opts.options.length > 0 : !!opts.mine);
+  const pick = isAdmin ? opts?.options.find((o) => o.key === f.key) : opts?.mine ? { number_id: opts.mine.id, agent_id: profile.id } : null;
   async function submit(e) {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
       if (!f.name.trim()) throw new Error("Give the campaign a name.");
-      if (!f.agent_id) throw new Error("Pick the agent whose number it sends from.");
-      if (isAdmin && !agents.ready.some((a) => a.id === f.agent_id)) throw new Error("That agent has no WhatsApp number linked.");
-      const c = await supabase.from("campaigns").insert({ name: f.name.trim(), goal: f.goal, agent_id: f.agent_id, brief: { goal: f.goal, tone: "friendly" } }).select("id").single().then(must);
+      if (!pick) throw new Error("Choose the WhatsApp number it sends from.");
+      const c = await supabase.from("campaigns").insert({ name: f.name.trim(), goal: f.goal, agent_id: pick.agent_id, number_id: pick.number_id, brief: { goal: f.goal, tone: "friendly" } }).select("id").single().then(must);
       await supabase.from("campaign_messages").insert([1, 2, 3].map((p) => ({ campaign_id: c.id, position: p, delay_days: p === 1 ? 0 : p === 2 ? 2 : 4 })));
       nav(`/campaigns/${c.id}`);
     } catch (err) { setError(err); setBusy(false); }
   }
 
   return (
-    <Modal title="New campaign" sub="You can change all of this later." onClose={onClose}
+    <Modal title="New campaign" sub="You can change the name and goal later. The sending number stays fixed." onClose={onClose}
       footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" form="new-camp" disabled={busy || !canCreate}>{busy ? "Creating…" : "Create draft"}</button></>}>
       <form id="new-camp" className="stack" onSubmit={submit}>
         <ErrorNote error={error} />
-        {!agents ? <Spinner /> : !canCreate ? <NoNumberNote isAdmin={isAdmin} without={agents.without} self={!isAdmin} /> : (
+        {!opts ? <Spinner /> : !canCreate ? <NoNumberNote isAdmin={isAdmin} without={opts.without} self={!isAdmin} /> : (
           <>
             <Field label="Campaign name" id="nc-name" hint="Only you and your admins see this.">
               <input id="nc-name" className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. Durbanville valuations – March" autoFocus />
@@ -272,13 +279,15 @@ function NewCampaign({ onClose }) {
                 ))}
               </div>
             </fieldset>
-            {isAdmin && (
-              <Field label="Sends from" id="nc-agent" hint={agents.test ? "Testing without WhatsApp is on: agents without a number are listed for test campaigns only." : agents.without.length ? `Only agents with a linked WhatsApp number are listed. Not yet linked: ${agents.without.map((x) => x.full_name).join(", ")}.` : "The agent’s own WhatsApp number is used."}>
-                <select id="nc-agent" className="select" value={f.agent_id} onChange={(e) => setF({ ...f, agent_id: e.target.value })}>
-                  <option value="">Choose an agent…</option>
-                  {agents.ready.map((a) => <option key={a.id} value={a.id}>{a.full_name}{a.testOnly ? " (no number: test only)" : ""}</option>)}
+            {isAdmin ? (
+              <Field label="Sends from" id="nc-num" hint={`Every message in this campaign goes from this one number, and replies go to its agent.${opts.test ? " Testing without WhatsApp is on, so agents without a number are listed for test campaigns." : opts.without.length ? ` Agents without a number aren’t listed: ${opts.without.map((x) => x.full_name).join(", ")}.` : ""}`}>
+                <select id="nc-num" className="select" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })}>
+                  <option value="">Choose a WhatsApp number…</option>
+                  {opts.options.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
                 </select>
               </Field>
+            ) : (
+              <p className="small muted" style={{ margin: 0 }}>Sends from your WhatsApp number{opts.mine.phone_last4 ? ` ending ${opts.mine.phone_last4}` : ""}, and only that number.</p>
             )}
           </>
         )}
@@ -293,11 +302,11 @@ export const canDuplicate = (c, profile, isAdmin) => isAdmin || (profile.role ==
 
 // Copies the name, goal, brief, the three messages with their delays, and the sending days and hours into a new
 // draft. Leads aren't copied: upload a fresh list so every person goes through the Do Not Contact and Shotgun checks.
-export async function copyCampaign(campaign, { name, agentId }) {
+export async function copyCampaign(campaign, { name, agentId, numberId = null }) {
   const msgs = await supabase.from("campaign_messages").select("position, body, delay_days").eq("campaign_id", campaign.id).order("position").then(must);
   const { start_date, ...schedule } = campaign.schedule ?? {}; // a start date belongs to the old campaign
   const copy = await supabase.from("campaigns").insert({
-    name, goal: campaign.goal, agent_id: agentId, brief: campaign.brief ?? {}, schedule,
+    name, goal: campaign.goal, agent_id: agentId, number_id: numberId, brief: campaign.brief ?? {}, schedule,
     wizard_step: 2, is_demo: !!campaign.is_demo, // demo copies are cleared with the demo data
   }).select("id").single().then(must);
   const rows = [1, 2, 3].map((p) => {
@@ -356,15 +365,21 @@ export function DuplicateCampaign({ campaign, onClose }) {
   const { profile, isAdmin } = useAuth();
   const nav = useNavigate();
   const [name, setName] = useState(`Copy of ${campaign.name}`.slice(0, 120));
-  const [agentId, setAgentId] = useState(isAdmin ? campaign.agent_id : profile.id);
-  const [agents, setAgents] = useState(isAdmin ? null : []);
+  const [key, setKey] = useState(isAdmin ? (campaign.number_id ?? "") : "");
+  const [agents, setAgents] = useState(isAdmin ? null : []); // sending options for admins
+  const [mine, setMine] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!isAdmin) { myNumber(profile.id).then(setMine).catch(setError); return; }
     agentsWithNumbers(profile.role === "superadmin")
-      .then(({ ready }) => { setAgents(ready); if (!ready.some((x) => x.id === campaign.agent_id)) setAgentId(""); })
+      .then(({ options }) => {
+        setAgents(options);
+        // keep the original number if it's still linked; otherwise the agent's current number; otherwise choose
+        const same = options.find((o) => o.number_id && o.number_id === campaign.number_id) ?? options.find((o) => o.agent_id === campaign.agent_id);
+        setKey(same?.key ?? "");
+      })
       .catch(setError);
   }, [isAdmin, campaign.agent_id]);
 
@@ -373,8 +388,9 @@ export function DuplicateCampaign({ campaign, onClose }) {
     setBusy(true); setError(null);
     try {
       if (!name.trim()) throw new Error("Give the copy a name.");
-      if (!agentId) throw new Error("Pick the agent whose number it sends from.");
-      const id = await copyCampaign(campaign, { name: name.trim(), agentId });
+      const o = isAdmin ? agents?.find((x) => x.key === key) : mine ? { agent_id: profile.id, number_id: mine.id } : null;
+      if (!o) throw new Error(isAdmin ? "Choose the WhatsApp number it sends from." : "You don’t have a WhatsApp number linked yet.");
+      const id = await copyCampaign(campaign, { name: name.trim(), agentId: o.agent_id, numberId: o.number_id });
       nav(`/campaigns/${id}`);
     } catch (err) { setError(err); setBusy(false); }
   }
@@ -388,11 +404,11 @@ export function DuplicateCampaign({ campaign, onClose }) {
           <input id="dup-name" className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} autoFocus />
         </Field>
         {isAdmin && (
-          <Field label="Sends from" id="dup-agent" hint="The agent’s own WhatsApp number is used.">
+          <Field label="Sends from" id="dup-agent" hint="Only this number sends; replies go to its agent.">
             {!agents ? <Spinner /> : agents.length === 0 ? <NoNumberNote isAdmin /> : (
-              <select id="dup-agent" className="select" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-                <option value="">Choose an agent…</option>
-                {agents.map((a) => <option key={a.id} value={a.id}>{a.full_name}{a.testOnly ? " (no number: test only)" : ""}</option>)}
+              <select id="dup-agent" className="select" value={key} onChange={(e) => setKey(e.target.value)}>
+                <option value="">Choose a WhatsApp number…</option>
+                {agents.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
               </select>
             )}
           </Field>

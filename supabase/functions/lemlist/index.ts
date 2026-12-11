@@ -225,9 +225,12 @@ async function mayAct(actor: Actor, c: any) {
   if (actor.role === "system" || isAdmin(actor)) return;
   if (c.agent_id !== actor.id) throw new HttpError(403, "You can only do this to your own campaigns.");
 }
+// The campaign's chosen number is the only one that sends. Older drafts without one use the agent's linked number.
+// A number that has since been moved to another agent is refused, so replies never reach the wrong inbox.
 async function campaignNumber(c: any) {
   const q = db.from("whatsapp_numbers").select("id, lemlist_user_id, status, phone_last4, agent_id");
   const { data } = c.number_id ? await q.eq("id", c.number_id).maybeSingle() : await q.eq("agent_id", c.agent_id).maybeSingle();
+  if (data && data.agent_id !== c.agent_id) return null;
   return data as any;
 }
 
@@ -247,7 +250,7 @@ async function launch(actor: Actor, id: string) {
   if (!c.name) fail("Give the campaign a name first.");
   const isTest = testMode && (!n || n.status !== "ok");
   if (!isTest) {
-    if (!n) fail("The agent has no WhatsApp number linked yet.");
+    if (!n) fail(c.number_id ? "The campaign’s chosen WhatsApp number isn’t linked to its agent any more. Link it again on lemlist & numbers." : "The agent has no WhatsApp number linked yet.");
     if (n.status !== "ok") fail("The agent’s WhatsApp number isn’t connected properly in lemlist. Fix it on lemlist & numbers first.");
   }
   const { data: msgs } = await db.from("campaign_messages").select("position, body, delay_days").eq("campaign_id", id).order("position");

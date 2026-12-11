@@ -116,7 +116,8 @@ function Wizard({ id }) {
       setMsgs([1, 2, 3].map((p) => ({ position: p, body: byPos[p]?.body ?? "", delay_days: byPos[p]?.delay_days ?? (p === 1 ? 0 : p === 2 ? 2 : 4) })));
       setCtx({
         settings, agent,
-        number: (nums ?? []).find((n) => n.agent_id === camp.agent_id && n.status !== "removed") ?? null,
+        // the campaign's own chosen number; older drafts without one fall back to the agent's number
+        number: (camp.number_id ? (nums ?? []).find((n) => n.id === camp.number_id) : (nums ?? []).find((n) => n.agent_id === camp.agent_id && n.status !== "removed")) ?? null,
         leads: leadCount, upload: upload?.[0] ?? null,
         // preview someone with an address if there is one, and count who has one
         sample: (sample ?? []).map((l) => l.contact).find((c) => c && contactAddress(c)) ?? sample?.[0]?.contact ?? null,
@@ -663,7 +664,7 @@ function StepReview({ c, ctx, msgs, editable, go, onDelete, reload }) {
   const numbers = canSeeNumbers ? "/lemlist" : null; // only people who can open lemlist & numbers get a link
   const checks = [
     { ok: !!c.name, label: c.name ? "Campaign has a name" : "Give the campaign a name", step: 1 },
-    { ok: !!n, label: n ? `Sends from ${ctx.agent?.full_name}’s number${n.phone_last4 ? ` ending ${n.phone_last4}` : ""}` : `${ctx.agent?.full_name ?? "The agent"} has no WhatsApp number linked yet`, fix: n || numbers ? null : "An admin links it on lemlist & numbers.", to: numbers, toLabel: "lemlist & numbers" },
+    { ok: !!n && n.agent_id === c.agent_id, label: !n ? `${ctx.agent?.full_name ?? "The agent"} has no WhatsApp number linked yet` : n.agent_id !== c.agent_id ? `The chosen number${n.phone_last4 ? ` ending ${n.phone_last4}` : ""} is no longer linked to ${ctx.agent?.full_name ?? "this agent"}` : `Sends only from ${ctx.agent?.full_name}’s number${n.phone_last4 ? ` ending ${n.phone_last4}` : ""}`, fix: n || numbers ? null : "An admin links it on lemlist & numbers.", to: numbers, toLabel: "lemlist & numbers" },
     { ok: !!n && n.status === "ok", label: n ? `Number status: ${NUMBER_STATUS[n.status]?.[0] ?? n.status}` : "Number status unknown (link a number first)", to: numbers, toLabel: "lemlist & numbers" },
     { ok: ctx.leads > 0, label: ctx.leads ? `${ctx.leads.toLocaleString("en-ZA")} lead${ctx.leads === 1 ? "" : "s"} ready` : "No leads uploaded yet", step: 2 },
     { ok: msgProblem < 0, label: msgLabel, step: 3 },
