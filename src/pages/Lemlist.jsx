@@ -504,11 +504,12 @@ function GoLive({ conn, users, live, onChanged }) {
   const toast = useToast();
   const [info, setInfo] = useState(null);
   const [launchOn, setLaunchOn] = useState(null);
+  const [testOn, setTestOn] = useState(null);
   const [keyOpen, setKeyOpen] = useState(false);
   const [busy, setBusy] = useState("");
   const refresh = useCallback(() => {
     callFn("lemlist", { action: "connection_info" }).then(setInfo).catch(() => setInfo({ key_source: "unknown" }));
-    supabase.from("settings").select("launch_enabled").eq("id", 1).single().then(({ data }) => setLaunchOn(!!data?.launch_enabled));
+    supabase.from("settings").select("launch_enabled, test_without_whatsapp").eq("id", 1).single().then(({ data }) => { setLaunchOn(!!data?.launch_enabled); setTestOn(!!data?.test_without_whatsapp); });
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
 
@@ -524,6 +525,12 @@ function GoLive({ conn, users, live, onChanged }) {
     setBusy("");
   }
 
+  async function toggleTest() {
+    setBusy("test");
+    const { error } = await supabase.from("settings").update({ test_without_whatsapp: !testOn }).eq("id", 1);
+    if (error) toast(error.message, "bad"); else { toast(!testOn ? "Testing without WhatsApp is on" : "Testing without WhatsApp is off"); refresh(); }
+    setBusy("");
+  }
   const hasKey = info && ["portal", "server"].includes(info.key_source);
   const withPhone = live.filter((n) => n.has_phone).length;
   const linked = live.filter((n) => n.agent_id).length;
@@ -542,6 +549,9 @@ function GoLive({ conn, users, live, onChanged }) {
     { done: info?.hook === "registered", title: "Replies and delivery updates (webhook)",
       text: info?.hook === "registered" ? `Set up ${ago(info.hook_registered_at)}. Replies land in the Inbox and get an AI score.` : info?.hook === "missing" ? "The webhook was removed in lemlist. Set it up again." : "Not set up yet. Without it, sending works but replies won’t show in the Inbox. Your other lemlist webhooks aren’t touched.",
       action: <button className="btn btn-sm" onClick={hook} disabled={!hasKey || !!busy}>{busy === "hook" ? "Setting up…" : info?.hook === "registered" ? "Check again" : "Set up webhook"}</button> },
+    { done: !!testOn, optional: true, title: "Test without WhatsApp",
+      text: testOn ? "On. Super Admins can make campaigns for agents without a number and “test launch” them: the campaign, schedule and leads go into lemlist, but no WhatsApp steps and it never sends. For lemlist accounts without the WhatsApp add-on." : "Off. Switch on to test the lemlist connection with an account that has no WhatsApp (like a lemlist trial).",
+      action: <button className="btn btn-sm" onClick={toggleTest} disabled={testOn === null || !!busy}>{testOn ? "Switch off" : "Switch on"}</button> },
     { done: !!launchOn, optional: true, title: "Launching for everyone",
       text: launchOn ? "Agents and admins can launch their campaigns." : "Super Admins can launch now (for testing). Switch this on when Blue PROP is ready to launch their own.",
       action: <button className={`btn btn-sm ${launchOn ? "" : "btn-primary"}`} onClick={toggleLaunch} disabled={launchOn === null || !!busy}>{launchOn ? "Limit to Super Admins" : "Open to everyone"}</button> },

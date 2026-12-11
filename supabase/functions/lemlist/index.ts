@@ -239,12 +239,17 @@ async function launch(actor: Actor, id: string) {
     if (!st?.launch_enabled) throw new HttpError(403, "Launching isn’t switched on for everyone yet.");
   }
   if (c.is_demo) fail("Demo campaigns can’t be launched. They’re only examples.");
+  const { data: cfg } = await db.from("settings").select("test_without_whatsapp").eq("id", 1).single();
+  const testMode = !!cfg?.test_without_whatsapp && actor.is_fin_link;
   if (!["draft", "blocked"].includes(c.status) && !(c.status === "launching" && c.launch_error)) fail("This campaign has already been launched.");
   // the same checks as the Review step, made again on the server
   const n = await campaignNumber(c);
   if (!c.name) fail("Give the campaign a name first.");
-  if (!n) fail("The agent has no WhatsApp number linked yet.");
-  if (n.status !== "ok") fail("The agent’s WhatsApp number isn’t connected properly in lemlist. Fix it on lemlist & numbers first.");
+  const isTest = testMode && (!n || n.status !== "ok");
+  if (!isTest) {
+    if (!n) fail("The agent has no WhatsApp number linked yet.");
+    if (n.status !== "ok") fail("The agent’s WhatsApp number isn’t connected properly in lemlist. Fix it on lemlist & numbers first.");
+  }
   const { data: msgs } = await db.from("campaign_messages").select("position, body, delay_days").eq("campaign_id", id).order("position");
   if ((msgs ?? []).length < 3 || msgs!.some((m: any) => !String(m.body ?? "").trim())) fail("All three messages need writing first.");
   const sch = c.schedule ?? {};
@@ -252,15 +257,15 @@ async function launch(actor: Actor, id: string) {
   const { count } = await db.from("leads").select("id", { count: "exact", head: true }).eq("campaign_id", id).eq("state", "ready");
   if (!count) fail("There are no leads ready to send to.");
 
-  await db.from("campaigns").update({ status: "launching", launch_stage: c.launch_stage ?? "setup", launch_error: null, launched_by: actor.id, launched_at: c.launched_at ?? new Date().toISOString(), number_id: n.id }).eq("id", id);
+  await db.from("campaigns").update({ status: "launching", launch_stage: c.launch_stage ?? "setup", launch_error: null, launched_by: actor.id, launched_at: c.launched_at ?? new Date().toISOString(), number_id: isTest ? (n?.id ?? null) : n.id, is_test: isTest }).eq("id", id);
   try {
-    await setup({ ...c, number_id: n.id }, n, msgs!);
+    await setup({ ...c, number_id: n?.id ?? null, is_test: isTest }, n, msgs!);
   } catch (e) {
     await db.from("campaigns").update({ launch_error: (e as Error).message }).eq("id", id);
     await audit(actor, "campaign", `Launch of “${c.name}” stopped: ${(e as Error).message}`, { campaign_id: id });
     throw new HttpError(502, `The campaign couldn’t be set up in lemlist: ${(e as Error).message}`);
   }
-  await audit(actor, "campaign", `Launched “${c.name}” in lemlist (${count} leads)`, { campaign_id: id });
+  await audit(actor, "campaign", `${isTest ? "Test-launched (no WhatsApp, not started)" : "Launched"} “${c.name}” in lemlist (${count} leads)`, { campaign_id: id });
   const pushed = await pushLeads(id, 45_000);
   const started = pushed.left === 0 ? await maybeStart(id, actor) : null;
   const fresh = await loadCampaign(id);
@@ -274,11 +279,15 @@ async function setup(c: any, n: any, msgs: any[]) {
   const set = async (patch: Record<string, unknown>) => { await db.from("campaigns").update(patch).eq("id", c.id); };
   const { data: agent } = await db.from("profiles").select("full_name").eq("id", c.agent_id).single();
   if (!camId) {
-    const created: any = await lemlist("POST", "/campaigns", { name: `Portal · ${c.name} · ${agent?.full_name ?? "agent"}`.slice(0, 120), timezone: TZ });
+    const created: any = await lemlist("POST", "/campaigns", { name: `${c.is_test ? "Portal TEST" : "Portal"} · ${c.name} · ${agent?.full_name ?? "agent"}`.slice(0, 120), timezone: TZ });
     camId = created._id; seqId = created.sequenceId; skdId = (created.scheduleIds ?? [])[0] ?? null;
     if (!camId || !seqId) throw new Error("lemlist didn’t return the new campaign’s ids.");
     stage = "created";
     await set({ lemlist_campaign_id: camId, lemlist_sequence_id: seqId, lemlist_schedule_id: skdId, launch_stage: stage });
+  }
+  if (c.is_test && (stage === "setup" || stage === "created" || stage === "steps")) {
+    // no WhatsApp in this lemlist account: lemlist won't save WhatsApp steps, so the messages stay in the portal only
+    stage = "senders"; await set({ launch_stage: stage });
   }
   if (stage === "setup" || stage === "created") {
     for (const m of msgs) {
@@ -348,6 +357,11 @@ async function maybeStart(id: string, actor: Actor) {
     await db.from("campaigns").update({ status: "blocked", launch_error: "lemlist didn’t accept any of the leads. Check the numbers on the Leads step." }).eq("id", id);
     return "no_leads";
   }
+  if (c.is_test) {
+    await db.from("campaigns").update({ status: "paused", launch_stage: "done", paused_reason: "test", launch_error: null }).eq("id", id);
+    await audit(actor, "campaign", `Test campaign “${c.name}” is in lemlist with its leads; it isn’t sending (no WhatsApp)`, { campaign_id: id });
+    return "test_done";
+  }
   const today = todayLocal();
   const wait = (c.schedule?.start_date && c.schedule.start_date > today) || (c.schedule?.skip_holidays !== false && await isHoliday(today));
   if (wait) { if (c.launch_stage !== "waiting_start") await db.from("campaigns").update({ launch_stage: "waiting_start" }).eq("id", id); return "waiting"; }
@@ -374,6 +388,7 @@ async function control(actor: Actor, what: "pause" | "resume" | "stop", id: stri
     await audit(actor, "campaign", `Paused ${name}`, { campaign_id: id });
   } else if (what === "resume") {
     if (c.status !== "paused" && c.status !== "blocked") fail("Only a paused campaign can be resumed.");
+    if (c.is_test) fail("This is a test campaign without WhatsApp, so it can’t send. Make a normal campaign once a WhatsApp number is linked.");
     const n = await campaignNumber(c);
     if (!n || n.status !== "ok") fail("The agent’s WhatsApp number isn’t connected in lemlist. Fix it on lemlist & numbers first.");
     await lemlist("POST", `/campaigns/${c.lemlist_campaign_id}/start`);

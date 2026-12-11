@@ -195,13 +195,18 @@ export default function Campaigns() {
 }
 
 // Only agents with a WhatsApp number linked on lemlist & numbers can have campaigns: the number is what it sends from.
-async function agentsWithNumbers() {
-  const [a, nums] = await Promise.all([
+// While "Test without WhatsApp" is on (Super Admins), agents without a number are offered too, marked as test only.
+async function agentsWithNumbers(isSuperAdmin) {
+  const [a, nums, st] = await Promise.all([
     supabase.from("profiles").select("id, full_name, branch_id").eq("role", "agent").eq("status", "active").order("full_name").then(must),
     supabase.rpc("list_whatsapp_numbers").then(must),
+    supabase.from("settings").select("test_without_whatsapp").eq("id", 1).single().then(must),
   ]);
   const live = (nums ?? []).filter((n) => n.agent_id && n.status !== "removed");
-  return { ready: (a ?? []).filter((x) => live.some((n) => n.agent_id === x.id)), without: (a ?? []).filter((x) => !live.some((n) => n.agent_id === x.id)) };
+  const has = (x) => live.some((n) => n.agent_id === x.id);
+  const test = !!st?.test_without_whatsapp && isSuperAdmin;
+  const ready = (a ?? []).filter((x) => test || has(x)).map((x) => ({ ...x, testOnly: !has(x) }));
+  return { ready, without: (a ?? []).filter((x) => !has(x)), test };
 }
 async function myNumberLinked(id) {
   const nums = await supabase.rpc("list_whatsapp_numbers").then(must);
@@ -219,7 +224,7 @@ function NoNumberNote({ isAdmin, without, self }) {
 }
 
 function NewCampaign({ onClose }) {
-  const { profile, isAdmin } = useAuth();
+  const { profile, isAdmin, isFinLink } = useAuth();
   const nav = useNavigate();
   const [agents, setAgents] = useState(null); // { ready, without } for admins; { self: bool } for agents
   const [f, setF] = useState({ name: "", goal: "valuation", agent_id: isAdmin ? "" : profile.id });
@@ -227,10 +232,10 @@ function NewCampaign({ onClose }) {
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    (isAdmin ? agentsWithNumbers() : myNumberLinked(profile.id).then((ok) => ({ self: ok })))
+    (isAdmin ? agentsWithNumbers(isFinLink) : myNumberLinked(profile.id).then((ok) => ({ self: ok })))
       .then((r) => { setAgents(r); if (isAdmin && r.ready.length === 1) setF((x) => ({ ...x, agent_id: r.ready[0].id })); })
       .catch(setError);
-  }, [isAdmin, profile.id]);
+  }, [isAdmin, isFinLink, profile.id]);
 
   const canCreate = agents && (isAdmin ? agents.ready.length > 0 : agents.self);
   async function submit(e) {
@@ -268,10 +273,10 @@ function NewCampaign({ onClose }) {
               </div>
             </fieldset>
             {isAdmin && (
-              <Field label="Sends from" id="nc-agent" hint={agents.without.length ? `Only agents with a linked WhatsApp number are listed. Not yet linked: ${agents.without.map((x) => x.full_name).join(", ")}.` : "The agent’s own WhatsApp number is used."}>
+              <Field label="Sends from" id="nc-agent" hint={agents.test ? "Testing without WhatsApp is on: agents without a number are listed for test campaigns only." : agents.without.length ? `Only agents with a linked WhatsApp number are listed. Not yet linked: ${agents.without.map((x) => x.full_name).join(", ")}.` : "The agent’s own WhatsApp number is used."}>
                 <select id="nc-agent" className="select" value={f.agent_id} onChange={(e) => setF({ ...f, agent_id: e.target.value })}>
                   <option value="">Choose an agent…</option>
-                  {agents.ready.map((a) => <option key={a.id} value={a.id}>{a.full_name}</option>)}
+                  {agents.ready.map((a) => <option key={a.id} value={a.id}>{a.full_name}{a.testOnly ? " (no number: test only)" : ""}</option>)}
                 </select>
               </Field>
             )}
@@ -358,7 +363,7 @@ export function DuplicateCampaign({ campaign, onClose }) {
 
   useEffect(() => {
     if (!isAdmin) return;
-    agentsWithNumbers()
+    agentsWithNumbers(profile.role === "superadmin")
       .then(({ ready }) => { setAgents(ready); if (!ready.some((x) => x.id === campaign.agent_id)) setAgentId(""); })
       .catch(setError);
   }, [isAdmin, campaign.agent_id]);
@@ -387,7 +392,7 @@ export function DuplicateCampaign({ campaign, onClose }) {
             {!agents ? <Spinner /> : agents.length === 0 ? <NoNumberNote isAdmin /> : (
               <select id="dup-agent" className="select" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
                 <option value="">Choose an agent…</option>
-                {agents.map((a) => <option key={a.id} value={a.id}>{a.full_name}</option>)}
+                {agents.map((a) => <option key={a.id} value={a.id}>{a.full_name}{a.testOnly ? " (no number: test only)" : ""}</option>)}
               </select>
             )}
           </Field>

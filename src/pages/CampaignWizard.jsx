@@ -160,7 +160,7 @@ function Wizard({ id }) {
       <div className="page-head">
         <div>
           <p className="eyebrow"><Link to={`/campaigns?view=${viewOf(c.status)}`}>Campaigns · {c.status === "draft" ? "Drafts" : viewOf(c.status) === "live" ? "Live" : "Finished"}</Link> / {ctx.agent?.full_name ?? "Agent"}</p>
-          <h1>{c.name} <Badge tone={CAMPAIGN_STATUS[c.status]?.[1]}>{CAMPAIGN_STATUS[c.status]?.[0]}</Badge></h1>
+          <h1>{c.name} <Badge tone={CAMPAIGN_STATUS[c.status]?.[1]}>{CAMPAIGN_STATUS[c.status]?.[0]}</Badge>{c.is_test && <> <Badge tone="warn">Test</Badge></>}</h1>
           {!editable && <p className="muted">{c.status === "draft" ? "You can view this draft but only its agent or an admin can change it." : "This campaign has launched, so it can’t be edited here."}</p>}
         </div>
         {canDuplicate(c, profile, isAdmin) && <button className="btn" onClick={() => setDup(true)}><Icon d={ICONS.copy} />Duplicate</button>}
@@ -647,8 +647,13 @@ function StepReview({ c, ctx, msgs, editable, go, onDelete, reload }) {
   const stored = useStoredDraft();
   const toast = useToast();
   const [canLaunch, setCanLaunch] = useState(null);
+  const [testMode, setTestMode] = useState(false);
   const [launching, setLaunching] = useState(false);
-  useEffect(() => { supabase.rpc("can_launch").then(({ data }) => setCanLaunch(!!data)); }, []);
+  const { isFinLink } = useAuth();
+  useEffect(() => {
+    supabase.rpc("can_launch").then(({ data }) => setCanLaunch(!!data));
+    if (isFinLink) supabase.from("settings").select("test_without_whatsapp").eq("id", 1).single().then(({ data }) => setTestMode(!!data?.test_without_whatsapp));
+  }, [isFinLink]);
   const { canSeeNumbers } = useAuth();
   const n = ctx.number;
   // which message needs attention, so the line says exactly what to fix
@@ -666,6 +671,9 @@ function StepReview({ c, ctx, msgs, editable, go, onDelete, reload }) {
     // a start date that was fine when chosen can pass while the campaign waits as a draft
     ...(c.schedule?.start_date ? [{ ok: c.schedule.start_date >= localToday(ctx.settings?.timezone), label: c.schedule.start_date >= localToday(ctx.settings?.timezone) ? `Starts on ${c.schedule.start_date}` : `Start date ${c.schedule.start_date} has passed. Pick a new one or clear it`, step: 4 }] : []),
   ];
+  // "Test without WhatsApp" (Super Admins): a missing or unconnected number doesn't block; it becomes a test launch
+  const isTest = testMode && !(n && n.status === "ok");
+  if (isTest) checks.forEach((x, i) => { if (i === 1 || i === 2) { x.ok = true; x.label = n ? `${x.label} (test: not needed)` : "No WhatsApp number (test launch: it won’t send)"; x.fix = null; } });
   const ready = checks.every((x) => x.ok);
   return (
     <section className="card stack">
@@ -694,6 +702,10 @@ function StepReview({ c, ctx, msgs, editable, go, onDelete, reload }) {
         <div className="note note-info">
           <strong>Launching isn’t open yet.</strong> Fin-Link is testing the first launches with lemlist. Your campaign stays a draft{ready ? " and is ready to go as soon as launching opens" : ""}.
         </div>
+      ) : canLaunch && ready && isTest ? (
+        <div className="note note-warn">
+          <strong>Test launch, without WhatsApp.</strong> The portal creates the campaign in lemlist (named “Portal TEST …”) with its sending window and adds the {ctx.leads.toLocaleString("en-ZA")} lead{ctx.leads === 1 ? "" : "s"} with their names and addresses, so you can check them in lemlist. No WhatsApp steps are added and it never starts, so nothing is sent.
+        </div>
       ) : canLaunch && ready ? (
         <div className="note note-info">
           <strong>Ready to launch.</strong> The portal creates the campaign in lemlist, adds the {ctx.leads.toLocaleString("en-ZA")} lead{ctx.leads === 1 ? "" : "s"} (about 6 a second){c.schedule?.start_date ? `, and starts sending on ${c.schedule.start_date}` : ", then starts sending inside the sending window"}. After launch the messages can’t be changed, but you can pause or stop it.
@@ -706,15 +718,15 @@ function StepReview({ c, ctx, msgs, editable, go, onDelete, reload }) {
         <button className="btn btn-primary" disabled={!ready || !canLaunch || launching || c.is_demo || !(editable || c.launch_error)}
           title={!canLaunch ? "Launching isn’t open yet" : !ready ? "Fix the items above first" : undefined}
           onClick={async () => {
-            if (!window.confirm(`Launch “${c.name}”? WhatsApp messages will go to ${ctx.leads.toLocaleString("en-ZA")} real lead${ctx.leads === 1 ? "" : "s"} from ${ctx.agent?.full_name ?? "the agent"}’s number.`)) return;
+            if (isTest ? !window.confirm(`Test launch “${c.name}”? It goes into lemlist with its ${ctx.leads} lead(s) but nothing is sent.`) : !window.confirm(`Launch “${c.name}”? WhatsApp messages will go to ${ctx.leads.toLocaleString("en-ZA")} real lead${ctx.leads === 1 ? "" : "s"} from ${ctx.agent?.full_name ?? "the agent"}’s number.`)) return;
             setLaunching(true);
             try {
               const o = await callFn("lemlist", { action: "launch", campaign_id: c.id });
-              toast(o.status === "running" ? "Launched. Sending has started" : o.stage === "waiting_start" ? "Launched. Sending starts on the start date" : `Launched. Adding leads to lemlist (${o.added} so far)`);
+              toast(o.started === "test_done" ? "Test campaign is in lemlist with its leads" : o.status === "running" ? "Launched. Sending has started" : o.stage === "waiting_start" ? "Launched. Sending starts on the start date" : `Launched. Adding leads to lemlist (${o.added} so far)`);
               window.dispatchEvent(new Event("bp:counts-changed"));
             } catch (e) { toast(e.message, "bad"); }
             finally { setLaunching(false); reload(); }
-          }}>{launching ? "Launching…" : c.launch_error ? "Try launching again" : "Launch campaign"}</button>
+          }}>{launching ? "Launching…" : c.launch_error ? "Try launching again" : isTest ? "Test launch (no WhatsApp)" : "Launch campaign"}</button>
       </div>
     </section>
   );
@@ -753,16 +765,16 @@ function LivePanel({ c, canAct, reload }) {
     <section className="card" style={{ marginBottom: 18 }}>
       <div className="card-head">
         <div>
-          <h2>{c.status === "launching" ? "Launching" : c.status === "running" ? "Sending" : c.status === "paused" ? (c.paused_reason === "holiday" ? "Paused for a public holiday" : "Paused") : c.status === "blocked" ? "Blocked" : c.status === "stopped" ? "Stopped" : c.status === "draft" ? "Launch didn’t finish" : "Finished"}</h2>
+          <h2>{c.is_test && c.status !== "launching" ? (c.status === "stopped" ? "Test campaign (stopped)" : "Test campaign: in lemlist, not sending") : c.status === "launching" ? "Launching" : c.status === "running" ? "Sending" : c.status === "paused" ? (c.paused_reason === "holiday" ? "Paused for a public holiday" : "Paused") : c.status === "blocked" ? "Blocked" : c.status === "stopped" ? "Stopped" : c.status === "draft" ? "Launch didn’t finish" : "Finished"}</h2>
           <p className="muted small">
-            {stage || (c.status === "running" ? "lemlist sends inside the sending window. Anyone who replies stops getting messages and shows up in the Inbox." : c.paused_reason === "holiday" ? "It carries on by itself on the next working day." : "")}
+            {c.is_test && !stage ? "Created in lemlist without WhatsApp steps, with its leads and sending window. Open lemlist to check them. It can’t send." : stage || (c.status === "running" ? "lemlist sends inside the sending window. Anyone who replies stops getting messages and shows up in the Inbox." : c.paused_reason === "holiday" ? "It carries on by itself on the next working day." : "")}
             {c.launched_at && <> · Launched {fmtDateTime(c.launched_at)}</>}
           </p>
         </div>
         {canAct && (
           <div className="row">
             {c.status === "running" && <button className="btn btn-sm" onClick={() => act("pause")} disabled={!!busy}>{busy === "pause" ? "Pausing…" : "Pause"}</button>}
-            {(c.status === "paused" || c.status === "blocked") && c.lemlist_campaign_id && <button className="btn btn-sm btn-primary" onClick={() => act("resume")} disabled={!!busy}>{busy === "resume" ? "Resuming…" : "Resume"}</button>}
+            {(c.status === "paused" || c.status === "blocked") && c.lemlist_campaign_id && !c.is_test && <button className="btn btn-sm btn-primary" onClick={() => act("resume")} disabled={!!busy}>{busy === "resume" ? "Resuming…" : "Resume"}</button>}
             {["running", "paused", "blocked", "launching"].includes(c.status) && c.lemlist_campaign_id && <button className="btn btn-sm btn-danger" onClick={() => act("stop")} disabled={!!busy}>{busy === "stop" ? "Stopping…" : "Stop"}</button>}
           </div>
         )}
