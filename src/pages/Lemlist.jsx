@@ -63,7 +63,7 @@ export default function Lemlist() {
           <h1>{isAdmin ? "lemlist & WhatsApp numbers" : isOwnerView ? "Your branches’ WhatsApp numbers" : "WhatsApp numbers"}</h1>
           <p className="muted">{isOwnerView
             ? "The numbers your agents send from, checked with lemlist every 5 minutes. If one drops, Fin-Link Support is alerted automatically and the agent’s campaigns can’t send until it’s fixed."
-            : "Numbers are checked with lemlist every 5 minutes. Only the lemlist users connected here are brought into the portal. The portal only reads from lemlist at this stage."}</p>
+            : "Numbers are checked with lemlist every 5 minutes. Only the lemlist users connected here are brought into the portal, and the portal only changes lemlist campaigns it created itself."}</p>
         </div>
         {!isOwnerView && <button className="btn" onClick={() => run("sync")} disabled={!!busy}><Icon d={ICONS.refresh} />{busy === "sync" ? "Syncing…" : "Sync now"}</button>}
       </div>
@@ -103,6 +103,8 @@ export default function Lemlist() {
       </div>
 
       {conn?.status === "error" && conn.last_error && <div className="note note-bad" style={{ marginBottom: 18 }}>{conn.last_error}</div>}
+
+      {isFinLink && <GoLive conn={conn} users={users} live={live} onChanged={load} />}
 
       {/* ---------- lemlist users ---------- */}
       {!isOwnerView && <section className="card">
@@ -489,6 +491,114 @@ function Reconnect({ number, onClose, onSaved }) {
           <textarea id="rc-note" className="textarea" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Called the agent, re-scanned the QR code in lemlist." required />
         </Field>
         <ErrorNote error={error} />
+      </form>
+    </Modal>
+  );
+}
+
+// ---------- Go-live checklist (Super Admins) ----------
+// Everything needed to run real campaigns through lemlist, in order, each with its own action.
+function GoLive({ conn, users, live, onChanged }) {
+  const toast = useToast();
+  const [info, setInfo] = useState(null);
+  const [launchOn, setLaunchOn] = useState(null);
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [busy, setBusy] = useState("");
+  const refresh = useCallback(() => {
+    callFn("lemlist", { action: "connection_info" }).then(setInfo).catch(() => setInfo({ key_source: "unknown" }));
+    supabase.from("settings").select("launch_enabled").eq("id", 1).single().then(({ data }) => setLaunchOn(!!data?.launch_enabled));
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  async function hook() {
+    setBusy("hook");
+    try { const o = await callFn("lemlist", { action: "register_webhook" }); toast(o.already ? "The webhook was already set up" : "Webhook set up: replies will now come into the Inbox"); refresh(); }
+    catch (e) { toast(e.message, "bad"); } finally { setBusy(""); }
+  }
+  async function toggleLaunch() {
+    setBusy("launch");
+    const { error } = await supabase.from("settings").update({ launch_enabled: !launchOn }).eq("id", 1);
+    if (error) toast(error.message, "bad"); else { toast(!launchOn ? "Everyone with a campaign can now launch" : "Only Super Admins can launch now"); refresh(); }
+    setBusy("");
+  }
+
+  const hasKey = info && ["portal", "server"].includes(info.key_source);
+  const withPhone = live.filter((n) => n.has_phone).length;
+  const linked = live.filter((n) => n.agent_id).length;
+  const steps = [
+    { done: hasKey, title: "lemlist API key",
+      text: !info ? "Checking…" : hasKey ? `Saved${info.key_last4 ? ` (ends …${info.key_last4})` : ""}${info.key_source === "server" ? ", set on the server" : info.key_set_at ? `, ${ago(info.key_set_at)}` : ""}. Stored encrypted; nobody can read it back.` : "Add the API key from the lemlist account that holds Blue PROP’s WhatsApp numbers.",
+      action: <button className="btn btn-sm" onClick={() => setKeyOpen(true)}>{hasKey ? "Replace key" : "Add API key"}</button> },
+    { done: conn?.status === "ok", title: "Connection to lemlist",
+      text: conn?.status === "ok" ? `Connected to team “${conn.team_name ?? "?"}”${conn.last_sync_at ? `, synced ${ago(conn.last_sync_at)}` : ""}.` : conn?.last_error ?? "Not checked yet." },
+    { done: users.length > 0, title: "lemlist account with the numbers",
+      text: users.length ? `${users.map((u) => u.name).join(", ")} connected.` : "Use “Connect lemlist users” below to pick the account that holds the WhatsApp numbers." },
+    { done: live.length > 0 && withPhone === live.length, title: "Phone numbers entered",
+      text: live.length ? `${withPhone} of ${live.length} WhatsApp numbers have their phone number.` : "No WhatsApp numbers found yet." },
+    { done: linked > 0, title: "Numbers linked to agents",
+      text: `${linked} of ${live.length} numbers have an agent. An agent can only launch once their number is linked and sending normally.` },
+    { done: info?.hook === "registered", title: "Replies and delivery updates (webhook)",
+      text: info?.hook === "registered" ? `Set up ${ago(info.hook_registered_at)}. Replies land in the Inbox and get an AI score.` : info?.hook === "missing" ? "The webhook was removed in lemlist. Set it up again." : "Not set up yet. Without it, sending works but replies won’t show in the Inbox. Your other lemlist webhooks aren’t touched.",
+      action: <button className="btn btn-sm" onClick={hook} disabled={!hasKey || !!busy}>{busy === "hook" ? "Setting up…" : info?.hook === "registered" ? "Check again" : "Set up webhook"}</button> },
+    { done: !!launchOn, optional: true, title: "Launching for everyone",
+      text: launchOn ? "Agents and admins can launch their campaigns." : "Super Admins can launch now (for testing). Switch this on when Blue PROP is ready to launch their own.",
+      action: <button className={`btn btn-sm ${launchOn ? "" : "btn-primary"}`} onClick={toggleLaunch} disabled={launchOn === null || !!busy}>{launchOn ? "Limit to Super Admins" : "Open to everyone"}</button> },
+  ];
+  const ready = steps.filter((x) => !x.optional).every((x) => x.done);
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>Going live with lemlist</h2>
+          <p className="muted small">{ready ? "Everything is in place. Launch a campaign from its Review step. For the first test, use a campaign with one lead: your own phone." : "Work through these in order. Only Super Admins see this."}</p>
+        </div>
+        <Badge tone={ready ? "ok" : "warn"}>{ready ? "Ready" : `${steps.filter((x) => !x.optional && x.done).length} of ${steps.filter((x) => !x.optional).length} done`}</Badge>
+      </div>
+      <ol className="golive">
+        {steps.map((x, i) => (
+          <li key={i} className={x.done ? "ok" : x.optional ? "opt" : "todo"}>
+            <span className="golive-ic" aria-hidden="true">{x.done ? "✓" : i + 1}</span>
+            <div className="golive-text"><strong>{x.title}</strong><span className="muted small">{x.text}</span></div>
+            {x.action}
+          </li>
+        ))}
+      </ol>
+      {keyOpen && <ApiKeyModal onClose={() => setKeyOpen(false)} onSaved={() => { setKeyOpen(false); refresh(); onChanged(); }} />}
+    </section>
+  );
+}
+
+function ApiKeyModal({ onClose, onSaved }) {
+  const toast = useToast();
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      const o = await callFn("lemlist", { action: "set_key", key: key.trim() });
+      toast(`Key saved. Connected to team “${o.team_name ?? "?"}”`);
+      onSaved();
+    } catch (err) { setError(err); } finally { setBusy(false); }
+  }
+  return (
+    <Modal title="lemlist API key" onClose={onClose}>
+      <form className="stack" onSubmit={save}>
+        <ol className="small muted" style={{ margin: 0, paddingLeft: 18 }}>
+          <li>Sign in to lemlist with the account that holds Blue PROP’s WhatsApp numbers.</li>
+          <li>Go to Settings → Integrations → API (or the API section) and create a key. Name it “Blue PROP portal”.</li>
+          <li>Copy it and paste it here. The portal checks it with lemlist before saving.</li>
+        </ol>
+        <Field label="API key" id="lk">
+          <input id="lk" className="input mono" type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} placeholder="Paste the key" autoFocus />
+        </Field>
+        <p className="small muted" style={{ margin: 0 }}>Saved encrypted on the server. It’s never shown again or sent to anyone’s browser; only its last 4 characters are displayed. Replacing it takes effect straight away.</p>
+        {error && <ErrorNote error={error} />}
+        <div className="row" style={{ justifyContent: "flex-end" }}>
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" disabled={busy || key.trim().length < 20}>{busy ? "Checking with lemlist…" : "Check and save"}</button>
+        </div>
       </form>
     </Modal>
   );

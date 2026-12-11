@@ -711,3 +711,21 @@ tr.is-picked td { background: #EEF0FA; }
 .present-btn .switch.on { background: var(--orange); }
 .present-btn .switch.on span { left: 16px; }
 .present-btn:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+
+/* Go-live checklist on lemlist & numbers */
+.golive { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.golive li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.golive li.ok { background: #F3F8F4; border-color: #CFE6D5; }
+.golive-ic { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; background: #EEF0F8; color: var(--brand); }
+.golive li.ok .golive-ic { background: var(--ok, #1E7B3A); color: #fff; }
+.golive li.todo .golive-ic { background: #FFF1EA; color: var(--orange-d); }
+.golive-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+@media (max-width: 640px) { .golive li { flex-wrap: wrap; } .golive li .btn { margin-left: 38px; } }
+
+/* Lead progress on a launched campaign */
+.lead-states { display: flex; flex-wrap: wrap; gap: 8px; }
+.ls { display: flex; flex-direction: column; min-width: 104px; padding: 8px 12px; border-radius: 10px; background: var(--soft); }
+.ls-n { font-family: Oswald, sans-serif; font-size: 22px; font-weight: 600; color: var(--brand); line-height: 1.1; }
+.ls-l { font-size: 12.5px; color: var(--muted); }
+.ls-replied { background: var(--okbg); } .ls-replied .ls-n { color: var(--ok); }
+.ls-failed { background: #FDECEC; } .ls-failed .ls-n { color: #B42318; }

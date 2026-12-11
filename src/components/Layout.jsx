@@ -154,6 +154,7 @@ export default function Layout() {
           })}
         </nav>
         <div className="side-foot">
+          {canPresent && !present && <DemoSwitch />}
           {canPresent && (
             <button type="button" className={`present-btn ${present ? "on" : ""}`} aria-pressed={present} onClick={() => setPresent(!present)}
               title={present ? "Show all pages again" : "Hide Lists & rules and Admin while presenting"}>
@@ -180,3 +181,31 @@ export default function Layout() {
   );
 }
 
+
+// Demo data on/off for everyone (Super Admins). Off removes every demo item; on loads a fresh set per agent.
+// Real data is never touched either way.
+function DemoSwitch() {
+  const [on, setOn] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { supabase.from("settings").select("demo_loaded_at").eq("id", 1).maybeSingle().then(({ data }) => setOn(!!data?.demo_loaded_at)); }, []);
+  async function flip() {
+    const next = !on;
+    if (!window.confirm(next
+      ? "Switch demo data on for everyone? Each agent gets a set of made-up campaigns, conversations, hot leads and dates, tagged Demo. Real data isn’t touched."
+      : "Switch demo data off for everyone? All demo campaigns, conversations, hot leads, dates and Do Not Contact entries are removed, so everyone sees only real data. You can switch it back on any time.")) return;
+    setBusy(true);
+    const { error } = await supabase.rpc(next ? "load_demo_data" : "clear_demo_data");
+    if (!error && !next) await supabase.rpc("clear_inbox_samples");
+    setBusy(false);
+    if (error) return window.alert(error.message);
+    window.location.reload();
+  }
+  if (on === null) return null;
+  return (
+    <button type="button" className={`present-btn ${on ? "on" : ""}`} aria-pressed={on} onClick={flip} disabled={busy}
+      title={on ? "Demo data is showing for everyone. Click to remove it." : "Only real data is showing. Click to add demo data for everyone."}>
+      <Icon d={ICONS.demo} />{busy ? (on ? "Removing demo data…" : "Loading demo data…") : on ? "Demo data is on" : "Demo data is off"}
+      <span className={`switch ${on ? "on" : ""}`} aria-hidden="true"><span /></span>
+    </button>
+  );
+}

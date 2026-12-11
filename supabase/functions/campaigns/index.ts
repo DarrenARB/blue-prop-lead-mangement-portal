@@ -1,6 +1,7 @@
 // campaigns: lead upload checks (format, duplicates, Do Not Contact, already a lead elsewhere in the company / Shotgun list), AI message drafting with
 // Claude Haiku, and bulk Do Not Contact. Nothing here writes to lemlist; launching is a separate step.
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
+import { bearerOf, basicAuth } from "./auth.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -10,7 +11,7 @@ const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: fal
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-internal-key",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const json = (body: unknown, status = 200) =>
@@ -21,7 +22,14 @@ type Me = { id: string; full_name: string; role: string; is_fin_link: boolean };
 const isAdmin = (m: Me) => m.role === "admin" || m.is_fin_link;
 
 async function caller(req: Request): Promise<Me> {
-  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+  // the lemlist webhook asks for AI scoring with the internal key (score_conversation only, see the router)
+  const internal = req.headers.get("x-internal-key");
+  if (internal) {
+    const { data } = await db.rpc("check_internal_key", { k: internal });
+    if (data === true) return { id: "", full_name: "lemlist webhook", role: "system", is_fin_link: true };
+    throw new HttpError(401, "Bad internal key.");
+  }
+  const token = bearerOf(req);
   const { data, error } = await db.auth.getUser(token);
   if (error || !data.user) throw new HttpError(401, "Please sign in again.");
   const { data: p } = await db.from("profiles").select("id, full_name, role, is_fin_link, status").eq("id", data.user.id).single();
@@ -405,6 +413,7 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json().catch(() => ({}));
     const me = await caller(req);
+    if (me.role === "system" && body.action !== "score_conversation") throw new HttpError(403, "Not allowed.");
     switch (body.action) {
       case "process_upload": return json({ ok: true, ...(await processUpload(me, body)) });
       case "draft_messages": return json({ ok: true, ...(await draftMessages(me, body)) });

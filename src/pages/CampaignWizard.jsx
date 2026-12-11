@@ -166,6 +166,7 @@ function Wizard({ id }) {
         {canDuplicate(c, profile, isAdmin) && <button className="btn" onClick={() => setDup(true)}><Icon d={ICONS.copy} />Duplicate</button>}
       </div>
       {dup && <DuplicateCampaign campaign={c} onClose={() => setDup(false)} />}
+      {(c.status !== "draft" || c.launch_error) && <LivePanel c={c} canAct={isAdmin || c.agent_id === profile.id} reload={load} />}
 
       <ol className="wiz-steps" aria-label="Campaign steps">
         {STEPS.map((s, i) => (
@@ -181,7 +182,7 @@ function Wizard({ id }) {
       {step === 2 && <StepLeads c={c} ctx={ctx} editable={editable} reload={load} next={() => go(3)} back={() => go(1)} />}
       {step === 3 && <StepMessages c={c} ctx={ctx} msgs={msgs} setMsgs={setMsgs} editable={editable} saveMessages={saveMessages} next={() => go(4)} back={() => go(2)} />}
       {step === 4 && <StepSchedule c={c} ctx={ctx} msgs={msgs} editable={editable} save={saveCampaign} next={() => go(5)} back={() => go(3)} />}
-      {step === 5 && <StepReview c={c} ctx={ctx} msgs={msgs} editable={editable} go={go}
+      {step === 5 && <StepReview c={c} ctx={ctx} msgs={msgs} editable={editable} go={go} reload={load}
         onDelete={async () => {
           if (!window.confirm(`Delete the draft “${c.name}” and its leads? This can’t be undone.`)) return;
           const { error } = await supabase.from("campaigns").delete().eq("id", c.id);
@@ -642,8 +643,12 @@ function dateIssue(date, today, max) {
 const daysText = (n) => { n = Number(n) || 0; return n === 1 ? "1 day" : `${n} days`; };
 
 // ---------- 5. Review ----------
-function StepReview({ c, ctx, msgs, editable, go, onDelete }) {
+function StepReview({ c, ctx, msgs, editable, go, onDelete, reload }) {
   const stored = useStoredDraft();
+  const toast = useToast();
+  const [canLaunch, setCanLaunch] = useState(null);
+  const [launching, setLaunching] = useState(false);
+  useEffect(() => { supabase.rpc("can_launch").then(({ data }) => setCanLaunch(!!data)); }, []);
   const { canSeeNumbers } = useAuth();
   const n = ctx.number;
   // which message needs attention, so the line says exactly what to fix
@@ -683,15 +688,94 @@ function StepReview({ c, ctx, msgs, editable, go, onDelete }) {
           );
         })}
       </ul>
-      <div className="note note-info">
-        <strong>Launching isn’t switched on yet.</strong> The first launch will be tested with lemlist once Fin-Link and Blue PROP approve it. Until then this campaign stays a draft{ready ? " — it’s ready to go when launching opens" : ""}.
-      </div>
+      {c.is_demo ? (
+        <div className="note note-info"><strong>This is a demo campaign.</strong> Demo campaigns can’t be launched; make a real one to send messages.</div>
+      ) : canLaunch === false ? (
+        <div className="note note-info">
+          <strong>Launching isn’t open yet.</strong> Fin-Link is testing the first launches with lemlist. Your campaign stays a draft{ready ? " and is ready to go as soon as launching opens" : ""}.
+        </div>
+      ) : canLaunch && ready ? (
+        <div className="note note-info">
+          <strong>Ready to launch.</strong> The portal creates the campaign in lemlist, adds the {ctx.leads.toLocaleString("en-ZA")} lead{ctx.leads === 1 ? "" : "s"} (about 6 a second){c.schedule?.start_date ? `, and starts sending on ${c.schedule.start_date}` : ", then starts sending inside the sending window"}. After launch the messages can’t be changed, but you can pause or stop it.
+        </div>
+      ) : null}
       <div className="row wiz-nav">
         <button className="btn" onClick={() => go(4)}>Back</button>
         {editable && <button className="btn btn-danger" onClick={onDelete}>Delete draft</button>}
         <span style={{ flex: 1 }}>{editable && <SaveDraft auto={stored} />}</span>
-        <button className="btn btn-primary" disabled title="Launching opens after the lemlist test is approved">Launch campaign</button>
+        <button className="btn btn-primary" disabled={!ready || !canLaunch || launching || c.is_demo || !(editable || c.launch_error)}
+          title={!canLaunch ? "Launching isn’t open yet" : !ready ? "Fix the items above first" : undefined}
+          onClick={async () => {
+            if (!window.confirm(`Launch “${c.name}”? WhatsApp messages will go to ${ctx.leads.toLocaleString("en-ZA")} real lead${ctx.leads === 1 ? "" : "s"} from ${ctx.agent?.full_name ?? "the agent"}’s number.`)) return;
+            setLaunching(true);
+            try {
+              const o = await callFn("lemlist", { action: "launch", campaign_id: c.id });
+              toast(o.status === "running" ? "Launched. Sending has started" : o.stage === "waiting_start" ? "Launched. Sending starts on the start date" : `Launched. Adding leads to lemlist (${o.added} so far)`);
+              window.dispatchEvent(new Event("bp:counts-changed"));
+            } catch (e) { toast(e.message, "bad"); }
+            finally { setLaunching(false); reload(); }
+          }}>{launching ? "Launching…" : c.launch_error ? "Try launching again" : "Launch campaign"}</button>
       </div>
+    </section>
+  );
+}
+
+// ---------- After launch: progress and controls ----------
+const LEAD_STATES = [["queued", "Waiting to send"], ["sent", "Sent"], ["delivered", "Delivered"], ["read", "Read"], ["replied", "Replied"], ["failed", "Failed"], ["stopped", "Stopped"]];
+const STAGE_TEXT = { setup: "Setting up in lemlist", created: "Setting up in lemlist", steps: "Setting up in lemlist", senders: "Setting up in lemlist", leads: "Adding leads to lemlist", waiting_start: "Waiting for the start date or the end of a public holiday", done: "" };
+function LivePanel({ c, canAct, reload }) {
+  const toast = useToast();
+  const [counts, setCounts] = useState(null);
+  const [problems, setProblems] = useState([]);
+  const [busy, setBusy] = useState("");
+  const loadCounts = useCallback(async () => {
+    const { data } = await supabase.from("leads").select("state, lemlist_error").eq("campaign_id", c.id).limit(10000);
+    const k = {}; for (const l of data ?? []) k[l.state] = (k[l.state] ?? 0) + 1;
+    setCounts(k);
+    setProblems([...new Set((data ?? []).map((l) => l.lemlist_error).filter(Boolean))].slice(0, 3));
+  }, [c.id]);
+  useEffect(() => {
+    loadCounts();
+    const t = setInterval(() => { loadCounts(); if (c.status === "launching") reload(); }, c.status === "launching" ? 8000 : 30000);
+    return () => clearInterval(t);
+  }, [loadCounts, c.status, reload]);
+
+  async function act(action) {
+    const msg = { pause: "Pause sending? Leads keep their place and nothing more goes out until you resume.", resume: "Resume sending?", stop: "Stop this campaign for good? Leads who haven’t replied won’t get any more messages. This can’t be undone." }[action];
+    if (!window.confirm(msg)) return;
+    setBusy(action);
+    try { await callFn("lemlist", { action, campaign_id: c.id }); toast({ pause: "Paused", resume: "Sending again", stop: "Stopped" }[action]); reload(); loadCounts(); }
+    catch (e) { toast(e.message, "bad"); } finally { setBusy(""); }
+  }
+  const total = Object.values(counts ?? {}).reduce((a, b) => a + b, 0);
+  const stage = c.status === "launching" ? STAGE_TEXT[c.launch_stage] : "";
+  return (
+    <section className="card" style={{ marginBottom: 18 }}>
+      <div className="card-head">
+        <div>
+          <h2>{c.status === "launching" ? "Launching" : c.status === "running" ? "Sending" : c.status === "paused" ? (c.paused_reason === "holiday" ? "Paused for a public holiday" : "Paused") : c.status === "blocked" ? "Blocked" : c.status === "stopped" ? "Stopped" : c.status === "draft" ? "Launch didn’t finish" : "Finished"}</h2>
+          <p className="muted small">
+            {stage || (c.status === "running" ? "lemlist sends inside the sending window. Anyone who replies stops getting messages and shows up in the Inbox." : c.paused_reason === "holiday" ? "It carries on by itself on the next working day." : "")}
+            {c.launched_at && <> · Launched {fmtDateTime(c.launched_at)}</>}
+          </p>
+        </div>
+        {canAct && (
+          <div className="row">
+            {c.status === "running" && <button className="btn btn-sm" onClick={() => act("pause")} disabled={!!busy}>{busy === "pause" ? "Pausing…" : "Pause"}</button>}
+            {(c.status === "paused" || c.status === "blocked") && c.lemlist_campaign_id && <button className="btn btn-sm btn-primary" onClick={() => act("resume")} disabled={!!busy}>{busy === "resume" ? "Resuming…" : "Resume"}</button>}
+            {["running", "paused", "blocked", "launching"].includes(c.status) && c.lemlist_campaign_id && <button className="btn btn-sm btn-danger" onClick={() => act("stop")} disabled={!!busy}>{busy === "stop" ? "Stopping…" : "Stop"}</button>}
+          </div>
+        )}
+      </div>
+      {c.launch_error && <div className="note note-bad" style={{ marginBottom: 12 }}><strong>Something went wrong:</strong> {c.launch_error}{c.status === "draft" || c.status === "launching" ? " Fix it and use “Try launching again” on the Review step; nothing is sent twice." : ""}</div>}
+      {counts && total > 0 && (
+        <div className="lead-states">
+          {[["ready", "Not in lemlist yet"], ...LEAD_STATES].filter(([k]) => counts[k]).map(([k, l]) => (
+            <div key={k} className={`ls ls-${k}`}><span className="ls-n">{counts[k].toLocaleString("en-ZA")}</span><span className="ls-l">{l}</span></div>
+          ))}
+        </div>
+      )}
+      {problems.length > 0 && <p className="small muted" style={{ marginTop: 10 }}>Why some leads failed: {problems.join(" · ")}</p>}
     </section>
   );
 }
