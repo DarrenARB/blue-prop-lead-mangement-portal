@@ -194,66 +194,89 @@ export default function Campaigns() {
   );
 }
 
+// Only agents with a WhatsApp number linked on lemlist & numbers can have campaigns: the number is what it sends from.
+async function agentsWithNumbers() {
+  const [a, nums] = await Promise.all([
+    supabase.from("profiles").select("id, full_name, branch_id").eq("role", "agent").eq("status", "active").order("full_name").then(must),
+    supabase.rpc("list_whatsapp_numbers").then(must),
+  ]);
+  const live = (nums ?? []).filter((n) => n.agent_id && n.status !== "removed");
+  return { ready: (a ?? []).filter((x) => live.some((n) => n.agent_id === x.id)), without: (a ?? []).filter((x) => !live.some((n) => n.agent_id === x.id)) };
+}
+async function myNumberLinked(id) {
+  const nums = await supabase.rpc("list_whatsapp_numbers").then(must);
+  return (nums ?? []).some((n) => n.agent_id === id && n.status !== "removed");
+}
+function NoNumberNote({ isAdmin, without, self }) {
+  return (
+    <div className="note note-warn">
+      {self
+        ? <>You don’t have a WhatsApp number linked yet, so you can’t start a campaign. Ask an admin to link your number on lemlist &amp; numbers.</>
+        : <>No agent has a WhatsApp number linked yet. {isAdmin ? <>Link one on <Link to="/lemlist">lemlist &amp; numbers</Link> first.</> : "Ask an admin to link one."}</>}
+      {!self && without?.length > 0 && <div className="small" style={{ marginTop: 4 }}>Without a number: {without.map((x) => x.full_name).join(", ")}.</div>}
+    </div>
+  );
+}
+
 function NewCampaign({ onClose }) {
   const { profile, isAdmin } = useAuth();
   const nav = useNavigate();
-  const [agents, setAgents] = useState(isAdmin ? null : []);
+  const [agents, setAgents] = useState(null); // { ready, without } for admins; { self: bool } for agents
   const [f, setF] = useState({ name: "", goal: "valuation", agent_id: isAdmin ? "" : profile.id });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    if (!isAdmin) return;
-    Promise.all([
-      supabase.from("profiles").select("id, full_name, branch_id").eq("role", "agent").eq("status", "active").order("full_name").then(must),
-      supabase.rpc("list_whatsapp_numbers").then(must),
-    ]).then(([a, nums]) => setAgents((a ?? []).map((x) => ({ ...x, hasNumber: (nums ?? []).some((n) => n.agent_id === x.id && n.status !== "removed") }))))
+    (isAdmin ? agentsWithNumbers() : myNumberLinked(profile.id).then((ok) => ({ self: ok })))
+      .then((r) => { setAgents(r); if (isAdmin && r.ready.length === 1) setF((x) => ({ ...x, agent_id: r.ready[0].id })); })
       .catch(setError);
-  }, [isAdmin]);
+  }, [isAdmin, profile.id]);
 
+  const canCreate = agents && (isAdmin ? agents.ready.length > 0 : agents.self);
   async function submit(e) {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
       if (!f.name.trim()) throw new Error("Give the campaign a name.");
       if (!f.agent_id) throw new Error("Pick the agent whose number it sends from.");
+      if (isAdmin && !agents.ready.some((a) => a.id === f.agent_id)) throw new Error("That agent has no WhatsApp number linked.");
       const c = await supabase.from("campaigns").insert({ name: f.name.trim(), goal: f.goal, agent_id: f.agent_id, brief: { goal: f.goal, tone: "friendly" } }).select("id").single().then(must);
       await supabase.from("campaign_messages").insert([1, 2, 3].map((p) => ({ campaign_id: c.id, position: p, delay_days: p === 1 ? 0 : p === 2 ? 2 : 4 })));
       nav(`/campaigns/${c.id}`);
     } catch (err) { setError(err); setBusy(false); }
   }
 
-  const chosen = agents?.find((a) => a.id === f.agent_id);
   return (
     <Modal title="New campaign" sub="You can change all of this later." onClose={onClose}
-      footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" form="new-camp" disabled={busy}>{busy ? "Creating…" : "Create draft"}</button></>}>
+      footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" form="new-camp" disabled={busy || !canCreate}>{busy ? "Creating…" : "Create draft"}</button></>}>
       <form id="new-camp" className="stack" onSubmit={submit}>
         <ErrorNote error={error} />
-        <Field label="Campaign name" id="nc-name" hint="Only you and your admins see this.">
-          <input id="nc-name" className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. Durbanville valuations – March" autoFocus />
-        </Field>
-        <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}>
-          <legend style={{ fontWeight: 500, marginBottom: 6 }}>What’s it for?</legend>
-          <div className="goal-grid">
-            {GOALS.map(([k, l, d]) => (
-              <label key={k} className={`goal-opt ${f.goal === k ? "on" : ""}`}>
-                <input type="radio" name="goal" value={k} checked={f.goal === k} onChange={() => setF({ ...f, goal: k })} />
-                <span className="goal-text"><strong>{l}</strong><span className="cell-sub">{d}</span></span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
-        {isAdmin && (
-          <Field label="Sends from" id="nc-agent" hint="The agent’s own WhatsApp number is used.">
-            {!agents ? <Spinner /> : agents.length === 0 ? <p className="muted small">No active agents yet. Add one on People first.</p> : (
-              <select id="nc-agent" className="select" value={f.agent_id} onChange={(e) => setF({ ...f, agent_id: e.target.value })}>
-                <option value="">Choose an agent…</option>
-                {agents.map((a) => <option key={a.id} value={a.id}>{a.full_name}{a.hasNumber ? "" : " (no number yet)"}</option>)}
-              </select>
+        {!agents ? <Spinner /> : !canCreate ? <NoNumberNote isAdmin={isAdmin} without={agents.without} self={!isAdmin} /> : (
+          <>
+            <Field label="Campaign name" id="nc-name" hint="Only you and your admins see this.">
+              <input id="nc-name" className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. Durbanville valuations – March" autoFocus />
+            </Field>
+            <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}>
+              <legend style={{ fontWeight: 500, marginBottom: 6 }}>What’s it for?</legend>
+              <div className="goal-grid">
+                {GOALS.map(([k, l, d]) => (
+                  <label key={k} className={`goal-opt ${f.goal === k ? "on" : ""}`}>
+                    <input type="radio" name="goal" value={k} checked={f.goal === k} onChange={() => setF({ ...f, goal: k })} />
+                    <span className="goal-text"><strong>{l}</strong><span className="cell-sub">{d}</span></span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            {isAdmin && (
+              <Field label="Sends from" id="nc-agent" hint={agents.without.length ? `Only agents with a linked WhatsApp number are listed. Not yet linked: ${agents.without.map((x) => x.full_name).join(", ")}.` : "The agent’s own WhatsApp number is used."}>
+                <select id="nc-agent" className="select" value={f.agent_id} onChange={(e) => setF({ ...f, agent_id: e.target.value })}>
+                  <option value="">Choose an agent…</option>
+                  {agents.ready.map((a) => <option key={a.id} value={a.id}>{a.full_name}</option>)}
+                </select>
+              </Field>
             )}
-          </Field>
+          </>
         )}
-        {chosen && !chosen.hasNumber && <div className="note note-warn">{chosen.full_name} doesn’t have a WhatsApp number linked yet. You can build the draft now; link a number on lemlist &amp; numbers before it launches.</div>}
       </form>
     </Modal>
   );
@@ -335,8 +358,8 @@ export function DuplicateCampaign({ campaign, onClose }) {
 
   useEffect(() => {
     if (!isAdmin) return;
-    supabase.from("profiles").select("id, full_name").eq("role", "agent").eq("status", "active").order("full_name").then(must)
-      .then((a) => { setAgents(a ?? []); if (!(a ?? []).some((x) => x.id === campaign.agent_id)) setAgentId(""); })
+    agentsWithNumbers()
+      .then(({ ready }) => { setAgents(ready); if (!ready.some((x) => x.id === campaign.agent_id)) setAgentId(""); })
       .catch(setError);
   }, [isAdmin, campaign.agent_id]);
 
@@ -361,7 +384,7 @@ export function DuplicateCampaign({ campaign, onClose }) {
         </Field>
         {isAdmin && (
           <Field label="Sends from" id="dup-agent" hint="The agent’s own WhatsApp number is used.">
-            {!agents ? <Spinner /> : (
+            {!agents ? <Spinner /> : agents.length === 0 ? <NoNumberNote isAdmin /> : (
               <select id="dup-agent" className="select" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
                 <option value="">Choose an agent…</option>
                 {agents.map((a) => <option key={a.id} value={a.id}>{a.full_name}</option>)}

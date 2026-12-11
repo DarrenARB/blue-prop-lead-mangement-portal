@@ -130,12 +130,14 @@ export default function Lemlist() {
               return (
                 <div key={u.id} className="kpi">
                   <div className="row spread"><strong>{u.name}</strong><span className="mono muted">{u.id}</span></div>
+                  {u.email && <div className="small muted">{u.email}</div>}
                   <div className="kpi-value" style={{ fontSize: 22 }}>{used} of {SLOTS_PER_USER}<span className="muted" style={{ fontSize: 14, fontWeight: 400 }}> numbers on this account</span></div>
                   <div className="bar" style={{ marginTop: 8 }}><span className="s-prog" style={{ width: `${(used / SLOTS_PER_USER) * 100}%`, opacity: 1 }} /></div>
                   <div className="kpi-sub" style={{ marginTop: 8 }}>
                     {SLOTS_PER_USER - used > 0 ? `${SLOTS_PER_USER - used} free slot${SLOTS_PER_USER - used > 1 ? "s" : ""}` : "Full: buy another licence for more numbers"}
                     {warnings.length > 0 && <> · <span style={{ color: "var(--warn)" }}>{warnings.map((d) => d.code.replace(/_/g, " ")).join(", ")}</span></>}
                   </div>
+                  {used === 0 && <div className="note note-warn small" style={{ marginTop: 8 }}>lemlist shows no WhatsApp number on this user yet. Connect WhatsApp to this user inside lemlist (lemlist → this user’s channels → WhatsApp, scan with the phone). It appears here within 5 minutes, or press Sync now.</div>}
                   <div className="kpi-sub">Synced {ago(u.synced_at)}</div>
                 </div>
               );
