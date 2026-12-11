@@ -410,6 +410,15 @@ async function control(actor: Actor, what: "pause" | "resume" | "stop", id: stri
 // Every minute (pg_cron): finish launches, start campaigns on their start date, pause/resume for SA public holidays.
 async function tick(actor: Actor) {
   const out: string[] = [];
+  // the webhook belongs to one lemlist team: if the API key now points at another team, set up ours there too
+  try {
+    const { data: conn } = await db.from("lemlist_connection").select("hook_id").eq("id", 1).single();
+    if (conn?.hook_id) {
+      const hooks: any = await lemlistGet("/hooks");
+      const list: any[] = Array.isArray(hooks) ? hooks : hooks?.data ?? [];
+      if (!list.some((h) => h._id === conn.hook_id)) out.push(`webhook: ${JSON.stringify(await registerWebhook(actor))}`);
+    }
+  } catch (e) { out.push(`webhook check: ${(e as Error).message}`); }
   const until = Date.now() + 40_000;
   const { data: launching } = await db.from("campaigns").select("id, launch_stage").eq("status", "launching").is("launch_error", null);
   for (const c of launching ?? []) {
@@ -513,7 +522,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === "register_webhook") {
-      if (!actor.is_fin_link) throw new HttpError(403, "Only a Super Admin can set up the lemlist webhook.");
+      if (!actor.is_fin_link && actor.role !== "system") throw new HttpError(403, "Only a Super Admin can set up the lemlist webhook.");
       return json({ ok: true, ...(await registerWebhook(actor)) });
     }
 
