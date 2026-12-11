@@ -89,7 +89,7 @@ export default function Layout() {
       { to: "/lemlist", label: isAdmin ? "lemlist & numbers" : "WhatsApp numbers", icon: ICONS.phone, show: canSeeNumbers,
         badge: attention.bad || attention.phone ? { n: attention.bad + attention.phone, tone: attention.bad ? "bad" : "warn",
           label: [attention.bad && `${attention.bad} number${attention.bad > 1 ? "s" : ""} need attention`, attention.phone && `${attention.phone} phone number${attention.phone > 1 ? "s" : ""} needed`].filter(Boolean).join(", ") } : null },
-      { to: "/plan", label: "Project plan", icon: ICONS.plan, show: isAdmin },
+      { to: "/plan", label: "Job card", icon: ICONS.plan, show: isAdmin },
       { to: "/audit", label: "Audit log", icon: ICONS.audit, show: isAdmin },
     ] },
   ].map((sec) => ({ ...sec, items: sec.items.filter((i) => i.show) }))

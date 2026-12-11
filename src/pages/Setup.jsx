@@ -35,7 +35,7 @@ export default function Setup({ onDone }) {
           <p className="eyebrow">First-time setup</p>
           <h2>Create the first admin account</h2>
           <p className="muted" style={{ marginTop: 6 }}>
-            This account is the Fin-Link Main Admin. It can invite everyone else and sees the project plan and finances.
+            This account is the Fin-Link Main Admin. It can invite everyone else and sees the job card and finances.
             This screen disappears once it’s done.
           </p>
         </div>

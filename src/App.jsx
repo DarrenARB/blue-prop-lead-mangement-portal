@@ -65,6 +65,7 @@ export default function App() {
         <Route path="team" element={isAdmin ? <Team /> : <Navigate to="/" />} />
         <Route path="lemlist" element={canSeeNumbers ? <Lemlist /> : <Navigate to="/" />} />
         <Route path="plan" element={isAdmin ? <Plan /> : <Navigate to="/" />} />
+        <Route path="job-card" element={<Navigate to="/plan" replace />} />
         <Route path="audit" element={isAdmin ? <Audit /> : <Navigate to="/" />} />
         <Route path="password" element={<ChangePassword />} />
         <Route path="*" element={<Navigate to="/" />} />

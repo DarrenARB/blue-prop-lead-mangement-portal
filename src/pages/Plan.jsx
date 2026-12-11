@@ -84,7 +84,7 @@ export default function Plan() {
     <>
       <div className="page-head">
         <div>
-          <p className="eyebrow">Project plan</p>
+          <p className="eyebrow">Job card</p>
           <h1>{Math.round(pct(t.signed + t.built))}% of the build delivered</h1>
           <p className="muted">
             The project value is split across every foundation and user story from the signed-off prototype (excl. VAT).
@@ -97,7 +97,7 @@ export default function Plan() {
         </div>
       </div>
 
-      <div className="tabs" role="tablist" aria-label="Plan sections">
+      <div className="tabs" role="tablist" aria-label="Job card sections">
         <button role="tab" aria-selected={tab === "scope"} className={`tab ${tab === "scope" ? "on" : ""}`} onClick={() => setTab("scope")}>
           Agreed scope <span className="tab-n">{items.length}</span>
         </button>
@@ -301,7 +301,7 @@ function EditItem({ item, projectValue, allocated, onClose, onSaved }) {
           <textarea id="it-notes" className="textarea" value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} />
         </Field>
         {!DONE.includes(f.status) && (
-          <Field label="Still to do" id="it-left" hint="Shown in red on the plan. Cleared automatically when the item is built.">
+          <Field label="Still to do" id="it-left" hint="Shown in red on the job card. Cleared automatically when the item is built.">
             <textarea id="it-left" className="textarea" value={f.remaining} onChange={(e) => setF({ ...f, remaining: e.target.value })} />
           </Field>
         )}
@@ -568,7 +568,7 @@ function ExtraModal({ item, scopeItems, onClose, onSaved }) {
           </Field>
         )}
         <Field label="Note (optional)" id="x-notes"><input id="x-notes" className="input" value={f.notes} onChange={set("notes")} /></Field>
-        {!DONE.includes(f.status) && <Field label="Still to do" id="x-left" hint="Shown in red on the plan."><input id="x-left" className="input" value={f.remaining} onChange={set("remaining")} /></Field>}
+        {!DONE.includes(f.status) && <Field label="Still to do" id="x-left" hint="Shown in red on the job card."><input id="x-left" className="input" value={f.remaining} onChange={set("remaining")} /></Field>}
         <ErrorNote error={error} />
       </form>
     </Modal>
