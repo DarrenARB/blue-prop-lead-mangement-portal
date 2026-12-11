@@ -193,6 +193,14 @@ Deno.serve(async (req) => {
       return json({ ok: true });
     }
 
+    // Read-only look at lemlist for Fin-Link (internal key or Super Admin). GET only, limited paths.
+    if (action === "probe") {
+      if (!(actor.role === "system" || actor.is_fin_link)) throw new HttpError(403, "Not allowed.");
+      const path = String(body.path ?? "");
+      if (!/^\/(campaigns|hooks|schedules|sequences|team|senders|inbox|activities|leads|unsubscribes)(\/|\?|$)/.test(path)) throw new HttpError(400, "Path not allowed.");
+      return json({ ok: true, body: await lemlistGet(path) });
+    }
+
     if (!isAdmin(actor) || actor.role === "system") throw new HttpError(403, "Only a Main Admin can manage the lemlist connection.");
 
     if (action === "test") {

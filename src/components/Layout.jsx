@@ -1,5 +1,6 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
+import { usePresentMode } from "../lib/present";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
 import { ROLE_LABEL, initials } from "../lib/format";
@@ -7,6 +8,7 @@ import { Icon, ICONS } from "./ui";
 
 export default function Layout() {
   const { profile, isAdmin, isFinLink, canSeeNumbers, signOut } = useAuth();
+  const [present, setPresent, canPresent] = usePresentMode(profile);
   const [open, setOpen] = useState(false);
   const loc = useLocation();
   useEffect(() => setOpen(false), [loc.pathname]);
@@ -90,7 +92,9 @@ export default function Layout() {
       { to: "/plan", label: "Project plan", icon: ICONS.plan, show: isAdmin },
       { to: "/audit", label: "Audit log", icon: ICONS.audit, show: isAdmin },
     ] },
-  ].map((sec) => ({ ...sec, items: sec.items.filter((i) => i.show) })).filter((sec) => sec.items.length);
+  ].map((sec) => ({ ...sec, items: sec.items.filter((i) => i.show) }))
+    .filter((sec) => !present || sec.key === "main" || sec.key === "work") // present mode: Home + Work only
+    .filter((sec) => sec.items.length);
 
   // A badge pulses when its number goes up, so a change is noticed; the tab title shows the total.
   const allBadges = sections.flatMap((sec) => sec.items).filter((i) => i.badge);
@@ -150,6 +154,13 @@ export default function Layout() {
           })}
         </nav>
         <div className="side-foot">
+          {canPresent && (
+            <button type="button" className={`present-btn ${present ? "on" : ""}`} aria-pressed={present} onClick={() => setPresent(!present)}
+              title={present ? "Show all pages again" : "Hide Lists & rules and Admin while presenting"}>
+              <Icon d={ICONS.present} />{present ? "Present mode is on" : "Present mode"}
+              <span className={`switch ${present ? "on" : ""}`} aria-hidden="true"><span /></span>
+            </button>
+          )}
           <div className="me">
             <div className="avatar" aria-hidden="true">{initials(profile.full_name)}</div>
             <div style={{ flex: 1, minWidth: 0 }}>

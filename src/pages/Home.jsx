@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { usePresentMode } from "../lib/present";
 import { Link } from "react-router-dom";
 import { must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
@@ -16,6 +17,7 @@ const COMING = {
 
 export default function Home() {
   const { profile, isAdmin, canSeeNumbers, isFinLink } = useAuth();
+  const [present] = usePresentMode(profile);
   const [d, setD] = useState(null);
 
   useEffect(() => {
@@ -65,7 +67,7 @@ export default function Home() {
         </div>
       </div>
 
-      {isFinLink && <DemoCard />}
+      {isFinLink && !present && <DemoCard />}
       {profile.role !== "superadmin" && <DueNow />}
 
       <div className="grid g3">
