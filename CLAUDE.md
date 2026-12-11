@@ -52,7 +52,7 @@ Multi-user portal in front of lemlist so Blue PROP (Blue Property Group, South A
 Hostinger, linked to the GitHub repo: pushing to `main` redeploys the site (Darren has no Hostinger access himself; it's his boss's account). HashRouter, so no rewrites needed.
 - **Live URL (temporary, will be replaced):** https://private-olivedrab-turtle-66.hostingersite.com/ — nothing in the code hard-codes it (redirects use `window.location`); when it changes, update Supabase Auth → URL Configuration (Site URL + Redirect URLs) and this line.
 - **Demo data switch** (Layout `DemoSwitch`, Super Admins, bottom of the menu): global on/off = `load_demo_data()` / `clear_demo_data()` + `clear_inbox_samples()`.
-- **Present mode** (`src/lib/present.js`, Super Admins only, switch at the bottom of the menu): hides Lists & rules and Admin (except the Job card, which stays) and the Home demo card for client demos; remembered per user (`ui_prefs.present_mode`).
+- **Present mode** (`src/lib/present.js`, Super Admins only, switch at the bottom of the menu): shows Home and Work, plus any Lists & rules / Admin page with at least one built or signed-off Job card item (`PAGE_ITEMS` in present.js maps pages to story codes; the Job card always shows) so everything marked done can be shown; hides the Home demo card, the go-live checklist and support contacts; remembered per user (`ui_prefs.present_mode`).
 
 ## Commands
 ```bash

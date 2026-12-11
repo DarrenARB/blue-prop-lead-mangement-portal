@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { callFn, must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
+import { usePresentMode } from "../lib/present";
 import { NUMBER_STATUS, ago, fmtDateTime, fmtPhone } from "../lib/format";
 import { Badge, Empty, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
 
@@ -9,6 +10,7 @@ const SLOTS_PER_USER = 5;
 export default function Lemlist() {
   const { isAdmin, isFinLink, canManageNumbers, profile } = useAuth();
   const isOwnerView = !canManageNumbers;
+  const [present] = usePresentMode(profile);
   const toast = useToast();
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -104,7 +106,7 @@ export default function Lemlist() {
 
       {conn?.status === "error" && conn.last_error && <div className="note note-bad" style={{ marginBottom: 18 }}>{conn.last_error}</div>}
 
-      {isFinLink && <GoLive conn={conn} users={users} live={live} onChanged={load} />}
+      {isFinLink && !present && <GoLive conn={conn} users={users} live={live} onChanged={load} />}
 
       {/* ---------- lemlist users ---------- */}
       {!isOwnerView && <section className="card">
@@ -208,7 +210,7 @@ export default function Lemlist() {
         )}
       </section>}
 
-      {isFinLink && <SupportAlerts />}
+      {isFinLink && !present && <SupportAlerts />}
 
       {manage && <ManageUsers onClose={() => setManage(false)} onChanged={load} />}
       {editNumber && <EditNumber number={editNumber} agents={agents} numbers={numbers} onClose={() => setEditNumber(null)} onSaved={() => { setEditNumber(null); load(); toast("Number saved"); }} />}

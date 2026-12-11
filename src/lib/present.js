@@ -24,3 +24,31 @@ export function usePresentMode(profile) {
   }
   return [allowed && on, set, allowed];
 }
+
+// In present mode, a page under Lists & rules or Admin shows once any of the Job card items it delivers is built
+// (or signed off), so everything counted as done on the Job card can be pointed at. Add codes here as pages grow.
+export const PAGE_ITEMS = {
+  "/dnc": ["ADM-10", "AGT-16", "BRO-07"],
+  "/shotgun": ["ADM-12"],
+  "/rules": ["ADM-11"],
+  "/branches": ["ADM-01", "ADM-03"],
+  "/team": ["ADM-02", "ADM-03", "ADM-05"],
+  "/lemlist": ["ADM-04", "ADM-08", "AGT-15", "BRO-05", "SUP-01", "SUP-03", "SUP-04"],
+  "/plan": ["*"],
+  "/audit": ["ADM-13"],
+};
+export function useDeliveredCodes(on) {
+  const [codes, setCodes] = useState(null);
+  useEffect(() => {
+    if (!on) return;
+    supabase.from("plan_items").select("code, status").in("status", ["built", "signed_off"])
+      .then(({ data }) => setCodes(new Set((data ?? []).map((r) => r.code))));
+  }, [on]);
+  return codes;
+}
+export const shownInPresent = (to, codes) => {
+  const need = PAGE_ITEMS[to];
+  if (!need) return false;
+  if (need.includes("*")) return true;
+  return !!codes && need.some((c) => codes.has(c));
+};

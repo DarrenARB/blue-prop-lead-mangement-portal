@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
-import { usePresentMode } from "../lib/present";
+import { shownInPresent, useDeliveredCodes, usePresentMode } from "../lib/present";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
 import { ROLE_LABEL, initials } from "../lib/format";
@@ -9,6 +9,7 @@ import { Icon, ICONS } from "./ui";
 export default function Layout() {
   const { profile, isAdmin, isFinLink, canSeeNumbers, signOut } = useAuth();
   const [present, setPresent, canPresent] = usePresentMode(profile);
+  const delivered = useDeliveredCodes(present);
   const [open, setOpen] = useState(false);
   const loc = useLocation();
   useEffect(() => setOpen(false), [loc.pathname]);
@@ -89,12 +90,12 @@ export default function Layout() {
       { to: "/lemlist", label: isAdmin ? "lemlist & numbers" : "WhatsApp numbers", icon: ICONS.phone, show: canSeeNumbers,
         badge: attention.bad || attention.phone ? { n: attention.bad + attention.phone, tone: attention.bad ? "bad" : "warn",
           label: [attention.bad && `${attention.bad} number${attention.bad > 1 ? "s" : ""} need attention`, attention.phone && `${attention.phone} phone number${attention.phone > 1 ? "s" : ""} needed`].filter(Boolean).join(", ") } : null },
-      { to: "/plan", label: "Job card", icon: ICONS.plan, show: isAdmin, present: true },
+      { to: "/plan", label: "Job card", icon: ICONS.plan, show: isAdmin },
       { to: "/audit", label: "Audit log", icon: ICONS.audit, show: isAdmin },
     ] },
   ].map((sec) => ({ ...sec, items: sec.items.filter((i) => i.show) }))
-    // present mode: Home, the Work pages and the Job card only
-    .map((sec) => (!present || sec.key === "main" || sec.key === "work" ? sec : { ...sec, items: sec.items.filter((i) => i.present) }))
+    // present mode: Home and the Work pages, plus any other page with delivered Job card items (and the Job card itself)
+    .map((sec) => (!present || sec.key === "main" || sec.key === "work" ? sec : { ...sec, items: sec.items.filter((i) => shownInPresent(i.to, delivered)) }))
     .filter((sec) => sec.items.length);
 
   // A badge pulses when its number goes up, so a change is noticed; the tab title shows the total.
