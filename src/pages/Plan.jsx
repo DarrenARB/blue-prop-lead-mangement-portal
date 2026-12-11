@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
+import { usePresentMode } from "../lib/present";
+import { downloadJobCardPdf } from "../lib/jobCardPdf";
 import { GROUP_LABEL, PLAN_STATUS, fmtDate, fmtR } from "../lib/format";
 import { Badge, CopyButton, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
 
@@ -10,8 +12,12 @@ const STATUS_FILTERS = [["all", "All"], ["not_started", "Not started"], ["in_pro
 function readBasis() { try { return localStorage.getItem("plan-earned-basis") || "built"; } catch { return "built"; } }
 
 export default function Plan() {
-  const { isFinLink } = useAuth();
+  const { isFinLink, profile } = useAuth();
+  const [present] = usePresentMode(profile);
+  // Values (prices, totals, money) are for Super Admins only, and hidden from them too in present mode
+  const showMoney = isFinLink && !present;
   const toast = useToast();
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [items, setItems] = useState(null);
   const [payments, setPayments] = useState([]);
   const [draws, setDraws] = useState([]);
@@ -85,15 +91,19 @@ export default function Plan() {
       <div className="page-head">
         <div>
           <p className="eyebrow">Job card</p>
-          <h1>{Math.round(pct(t.signed + t.built))}% of the build delivered</h1>
+          <h1>{showMoney ? `${Math.round(pct(t.signed + t.built))}% of the build delivered` : `${t.counts.signed_off + t.counts.built} of ${t.counts.all} items delivered`}</h1>
           <p className="muted">
-            The project value is split across every foundation and user story from the signed-off prototype (excl. VAT).
-            {isFinLink ? " Only Fin-Link can change statuses and see the money panel." : " Fin-Link updates statuses as work is delivered."}
+            {showMoney ? "The project value is split across every foundation and user story from the signed-off prototype (excl. VAT). Values are visible to Super Admins only." : "Every foundation and user story from the signed-off prototype, with where each one stands."}
+            {isFinLink && !present ? " Only Fin-Link can change statuses and see the money panel." : " Fin-Link updates statuses as work is delivered."}
           </p>
         </div>
         <div className="row">
-          {isFinLink && <button className="btn" onClick={() => setEditValue(true)}>Project value</button>}
-          <button className="btn" onClick={() => setUpdate(true)}>Client update</button>
+          <button className="btn" disabled={pdfBusy} onClick={async () => {
+            setPdfBusy(true);
+            try { await downloadJobCardPdf(items, extras); } catch (e) { toast(e.message, "bad"); } finally { setPdfBusy(false); }
+          }}><Icon d={ICONS.download} />{pdfBusy ? "Making PDF…" : "Download PDF"}</button>
+          {showMoney && <button className="btn" onClick={() => setEditValue(true)}>Project value</button>}
+          {showMoney && <button className="btn" onClick={() => setUpdate(true)}>Client update</button>}
         </div>
       </div>
 
@@ -106,11 +116,11 @@ export default function Plan() {
         </button>
       </div>
 
-      {tab === "extras" && <Extras extras={extras} scopeItems={items} isFinLink={isFinLink} onChanged={load} />}
+      {tab === "extras" && <Extras extras={extras} scopeItems={items} isFinLink={isFinLink && !present} showMoney={showMoney} onChanged={load} />}
 
       {tab === "scope" && (<>
 
-      {gap !== 0 && (
+      {showMoney && gap !== 0 && (
         <div className="banner" role="alert" style={{ alignItems: "center" }}>
           <Icon d={ICONS.alert} />
           <div className="banner-text">
@@ -123,30 +133,50 @@ export default function Plan() {
 
       {/* ---------- progress ---------- */}
       <section className="card">
-        <div className="grid g4">
-          <div className="kpi hero">
-            <div className="kpi-label">Project value</div>
-            <div className="kpi-value">{fmtR(projectValue)}</div>
-            <div className="kpi-sub">{gap === 0 ? `Fully allocated across ${t.counts.all} items` : `${fmtR(t.total)} allocated to ${t.counts.all} items`}</div>
+        {showMoney ? (
+          <div className="grid g4">
+            <div className="kpi hero">
+              <div className="kpi-label">Project value</div>
+              <div className="kpi-value">{fmtR(projectValue)}</div>
+              <div className="kpi-sub">{gap === 0 ? `Fully allocated across ${t.counts.all} items` : `${fmtR(t.total)} allocated to ${t.counts.all} items`}</div>
+            </div>
+            <div className="kpi"><div className="kpi-label">Signed off</div><div className="kpi-value" style={{ color: "var(--ok)" }}>{fmtR(t.signed)}</div><div className="kpi-sub">{t.counts.signed_off} items</div></div>
+            <div className="kpi"><div className="kpi-label">Built, awaiting sign-off</div><div className="kpi-value" style={{ color: "var(--warn)" }}>{fmtR(t.built)}</div><div className="kpi-sub">{t.counts.built} items</div></div>
+            <div className="kpi"><div className="kpi-label">Still to deliver</div><div className="kpi-value">{fmtR(t.remaining)}</div><div className="kpi-sub">{t.counts.in_progress} in progress · {t.counts.not_started} not started</div></div>
           </div>
-          <div className="kpi"><div className="kpi-label">Signed off</div><div className="kpi-value" style={{ color: "var(--ok)" }}>{fmtR(t.signed)}</div><div className="kpi-sub">{t.counts.signed_off} items</div></div>
-          <div className="kpi"><div className="kpi-label">Built, awaiting sign-off</div><div className="kpi-value" style={{ color: "var(--warn)" }}>{fmtR(t.built)}</div><div className="kpi-sub">{t.counts.built} items</div></div>
-          <div className="kpi"><div className="kpi-label">Still to deliver</div><div className="kpi-value">{fmtR(t.remaining)}</div><div className="kpi-sub">{t.counts.in_progress} in progress · {t.counts.not_started} not started</div></div>
-        </div>
-        <div className="bar" style={{ marginTop: 18, height: 14 }} aria-label="Build value delivered">
-          <span className="s-signed" style={{ width: `${pct(t.signed)}%` }} />
-          <span className="s-built" style={{ width: `${pct(t.built)}%` }} />
-          <span className="s-prog" style={{ width: `${pct(t.progValue)}%` }} />
-        </div>
+        ) : (
+          <div className="grid g4">
+            <div className="kpi hero">
+              <div className="kpi-label">Agreed items</div>
+              <div className="kpi-value">{t.counts.all}</div>
+              <div className="kpi-sub">{t.counts.signed_off + t.counts.built} delivered so far</div>
+            </div>
+            <div className="kpi"><div className="kpi-label">Signed off</div><div className="kpi-value" style={{ color: "var(--ok)" }}>{t.counts.signed_off}</div><div className="kpi-sub">items</div></div>
+            <div className="kpi"><div className="kpi-label">Built, awaiting sign-off</div><div className="kpi-value" style={{ color: "var(--warn)" }}>{t.counts.built}</div><div className="kpi-sub">items</div></div>
+            <div className="kpi"><div className="kpi-label">Still to deliver</div><div className="kpi-value">{t.counts.in_progress + t.counts.not_started}</div><div className="kpi-sub">{t.counts.in_progress} in progress · {t.counts.not_started} not started</div></div>
+          </div>
+        )}
+        {(() => {
+          // the bar shares out by value for Super Admins, by number of items for everyone else
+          const w = showMoney ? { s: pct(t.signed), b: pct(t.built), p: pct(t.progValue) }
+            : { s: (t.counts.signed_off / t.counts.all) * 100, b: (t.counts.built / t.counts.all) * 100, p: (items.filter((i) => i.status === "in_progress").reduce((a, i) => a + i.progress / 100, 0) / t.counts.all) * 100 };
+          return (
+            <div className="bar" style={{ marginTop: 18, height: 14 }} aria-label="Build delivered">
+              <span className="s-signed" style={{ width: `${w.s}%` }} />
+              <span className="s-built" style={{ width: `${w.b}%` }} />
+              <span className="s-prog" style={{ width: `${w.p}%` }} />
+            </div>
+          );
+        })()}
         <div className="legend" style={{ marginTop: 8 }}>
           <span><i style={{ background: "var(--ok)" }} />Signed off</span>
           <span><i style={{ background: "#E2A33A" }} />Built, awaiting sign-off</span>
-          <span><i style={{ background: "var(--brand)", opacity: .55 }} />In progress (by % done, {fmtR(t.progValue)})</span>
+          <span><i style={{ background: "var(--brand)", opacity: .55 }} />In progress{showMoney ? ` (by % done, ${fmtR(t.progValue)})` : " (by % done)"}</span>
         </div>
       </section>
 
       {/* ---------- money (Fin-Link only) ---------- */}
-      {isFinLink && (
+      {showMoney && (
         <section className="card">
           <div className="card-head">
             <div>
@@ -211,11 +241,11 @@ export default function Plan() {
             <div key={g}>
               <div className="group-head">
                 <h3>{GROUP_LABEL[g]}</h3>
-                <span className="muted small">{done.length} of {all.length} delivered · {fmtR(done.reduce((s, i) => s + Number(i.price), 0))} of {fmtR(all.reduce((s, i) => s + Number(i.price), 0))}</span>
+                <span className="muted small">{done.length} of {all.length} delivered{showMoney ? ` · ${fmtR(done.reduce((s, i) => s + Number(i.price), 0))} of ${fmtR(all.reduce((s, i) => s + Number(i.price), 0))}` : ""}</span>
               </div>
               <div className="table-wrap">
                 <table>
-                  <thead><tr><th style={{ width: 84 }}>ID</th><th>What we build</th><th className="num">Value</th><th>Status</th>{isFinLink && <th></th>}</tr></thead>
+                  <thead><tr><th style={{ width: 84 }}>ID</th><th>What we build</th>{showMoney && <th className="num">Value</th>}<th>Status</th>{isFinLink && !present && <th></th>}</tr></thead>
                   <tbody>
                     {rows.map((i) => (
                       <tr key={i.code}>
@@ -226,12 +256,12 @@ export default function Plan() {
                           {i.notes && <div className="cell-sub" style={{ color: "var(--brand)", marginTop: 2 }}>Note: {i.notes}</div>}
                           {i.remaining && !DONE.includes(i.status) && <div className="left-todo"><strong>Still to do:</strong> {i.remaining}</div>}
                         </td>
-                        <td className="num">{Number(i.price) ? fmtR(i.price) : <span className="muted">Not priced</span>}</td>
+                        {showMoney && <td className="num">{Number(i.price) ? fmtR(i.price) : <span className="muted">Not priced</span>}</td>}
                         <td>
                           <Badge tone={PLAN_STATUS[i.status][1]}>{PLAN_STATUS[i.status][0]}{i.status === "in_progress" ? ` · ${i.progress}%` : ""}</Badge>
                           {i.signed_off_at ? <div className="cell-sub">Signed off {fmtDate(i.signed_off_at)}</div> : i.built_at ? <div className="cell-sub">Built {fmtDate(i.built_at)}</div> : null}
                         </td>
-                        {isFinLink && <td className="num"><button className="btn btn-sm" onClick={() => setEdit(i)}>Update</button></td>}
+                        {isFinLink && !present && <td className="num"><button className="btn btn-sm" onClick={() => setEdit(i)}>Update</button></td>}
                       </tr>
                     ))}
                   </tbody>
@@ -413,7 +443,7 @@ const BILLING = {
 };
 
 // Out-of-scope extras: work added beyond the agreed stories. Same statuses; not part of the project value.
-function Extras({ extras, scopeItems, isFinLink, onChanged }) {
+function Extras({ extras, scopeItems, isFinLink, showMoney, onChanged }) {
   const toast = useToast();
   const [edit, setEdit] = useState(null); // item or {} for new
   const [filter, setFilter] = useState("all");
@@ -434,7 +464,7 @@ function Extras({ extras, scopeItems, isFinLink, onChanged }) {
           <div className="kpi hero"><div className="kpi-label">Extras</div><div className="kpi-value">{extras.length}</div><div className="kpi-sub">Outside the agreed scope</div></div>
           <div className="kpi"><div className="kpi-label">Delivered</div><div className="kpi-value" style={{ color: "var(--ok)" }}>{delivered.length}</div><div className="kpi-sub">{counts.signed_off} signed off · {counts.built} awaiting sign-off</div></div>
           <div className="kpi"><div className="kpi-label">In progress or planned</div><div className="kpi-value">{counts.in_progress + counts.not_started}</div><div className="kpi-sub">{counts.in_progress} in progress · {counts.not_started} planned</div></div>
-          <div className="kpi"><div className="kpi-label">Chargeable</div><div className="kpi-value">{fmtR(chargeableValue)}</div><div className="kpi-sub">{chargeable.length} item{chargeable.length === 1 ? "" : "s"} · quoted separately</div></div>
+          <div className="kpi"><div className="kpi-label">Chargeable</div><div className="kpi-value">{showMoney ? fmtR(chargeableValue) : chargeable.length}</div><div className="kpi-sub">{chargeable.length} item{chargeable.length === 1 ? "" : "s"} · quoted separately</div></div>
         </div>
       </section>
 
@@ -464,7 +494,7 @@ function Extras({ extras, scopeItems, isFinLink, onChanged }) {
                       <div className="cell-sub" style={{ marginTop: 3 }}>Added {fmtDate(e.added_at)}{e.added_by ? ` by ${e.added_by}` : ""}</div>
                     </td>
                     <td className="code">{e.related_code || "—"}</td>
-                    <td><Badge tone={BILLING[e.billing]?.[1]}>{BILLING[e.billing]?.[0]}</Badge>{e.billing === "chargeable" && Number(e.price) > 0 && <div className="cell-sub">{fmtR(e.price)}</div>}</td>
+                    <td><Badge tone={BILLING[e.billing]?.[1]}>{BILLING[e.billing]?.[0]}</Badge>{showMoney && e.billing === "chargeable" && Number(e.price) > 0 && <div className="cell-sub">{fmtR(e.price)}</div>}</td>
                     <td>
                       <Badge tone={PLAN_STATUS[e.status][1]}>{PLAN_STATUS[e.status][0]}{e.status === "in_progress" ? ` · ${e.progress}%` : ""}</Badge>
                       {e.signed_off_at ? <div className="cell-sub">Signed off {fmtDate(e.signed_off_at)}</div> : e.built_at ? <div className="cell-sub">Built {fmtDate(e.built_at)}</div> : null}

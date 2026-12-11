@@ -159,6 +159,7 @@ export const ICONS = {
   alert: "M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
   send: "M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z",
   archive: "M21 8v13H3V8M1 3h22v5H1zM10 12h4",
+  download: "M12 3v12M7 10l5 5 5-5M5 21h14",
   demo: "M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7 15h10",
   present: "M3 4h18v12H3zM8 20h8M12 16v4M10 8l4 2-4 2z",
   copy: "M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
