@@ -49,6 +49,8 @@ Multi-user portal in front of lemlist so Blue PROP (Blue Property Group, South A
 
 ## Hosting
 Hostinger static hosting (upload `dist/` contents to `public_html`). HashRouter, so no rewrites needed.
+- **Live URL (temporary, will be replaced):** https://private-olivedrab-turtle-66.hostingersite.com/ — nothing in the code hard-codes it (redirects use `window.location`); when it changes, update Supabase Auth → URL Configuration (Site URL + Redirect URLs) and this line.
+- **Present mode** (`src/lib/present.js`, Super Admins only, switch at the bottom of the menu): hides Lists & rules, Admin and the Home demo card for client demos; remembered per user (`ui_prefs.present_mode`).
 
 ## Commands
 ```bash
