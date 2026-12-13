@@ -208,7 +208,7 @@ async function agentsWithNumbers(isSuperAdmin) {
   const agentsById = Object.fromEntries((a ?? []).map((x) => [x.id, x]));
   const test = !!st?.test_without_whatsapp && isSuperAdmin;
   const options = live.filter((n) => agentsById[n.agent_id]).map((n) => ({
-    key: n.id, number_id: n.id, agent_id: n.agent_id, agent: agentsById[n.agent_id].full_name,
+    key: n.id, number_id: n.id, agent_id: n.agent_id, agent: agentsById[n.agent_id].full_name, last4: n.phone_last4, status: n.status,
     label: `${n.phone_last4 ? `Number ending ${n.phone_last4}` : n.profile_label || n.id} · ${agentsById[n.agent_id].full_name}${n.status === "ok" ? "" : ` (${NUMBER_STATUS[n.status]?.[0] ?? n.status})`}`,
   })).sort((x, y) => x.label.localeCompare(y.label));
   const without = (a ?? []).filter((x) => !live.some((n) => n.agent_id === x.id));
@@ -230,13 +230,22 @@ function NoNumberNote({ isAdmin, without, self }) {
   );
 }
 
+// New campaign: three taps and you're into the wizard. Goal first (cards), then the sending number (cards with
+// its health), and a name we suggest from the goal and month that updates until you type your own.
+// Creating it counts as finishing Basics, so the wizard opens on Leads. (uxpeak: smart defaults, tap don't type,
+// buttons that name the outcome, endowed progress)
+const GOAL_ICON = { valuation: "🏡", listings: "📍", buyers: "🤝", rental: "🔑", other: "✎" };
+const monthName = () => new Date().toLocaleDateString("en-ZA", { month: "long", timeZone: "Africa/Johannesburg" });
+const suggestName = (goal) => `${GOALS.find((g) => g[0] === goal)?.[1] ?? "Campaign"} – ${monthName()}`;
+
 function NewCampaign({ onClose }) {
   const { profile, isAdmin, isFinLink } = useAuth();
   const nav = useNavigate();
   const [opts, setOpts] = useState(null); // admins: { options, without, test }; agents: { mine }
-  const [f, setF] = useState({ name: "", goal: "valuation", key: "" });
+  const [f, setF] = useState({ name: suggestName("valuation"), goal: "valuation", key: "", custom: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [tried, setTried] = useState(false);
 
   useEffect(() => {
     (isAdmin ? agentsWithNumbers(isFinLink) : myNumber(profile.id).then((n) => ({ mine: n })))
@@ -246,49 +255,67 @@ function NewCampaign({ onClose }) {
 
   const canCreate = opts && (isAdmin ? opts.options.length > 0 : !!opts.mine);
   const pick = isAdmin ? opts?.options.find((o) => o.key === f.key) : opts?.mine ? { number_id: opts.mine.id, agent_id: profile.id } : null;
+  function chooseGoal(goal) { setF((x) => ({ ...x, goal, name: x.custom ? x.name : suggestName(goal) })); }
   async function submit(e) {
     e.preventDefault();
+    setTried(true);
+    if (!f.name.trim() || !pick) return;
     setBusy(true); setError(null);
     try {
-      if (!f.name.trim()) throw new Error("Give the campaign a name.");
-      if (!pick) throw new Error("Choose the WhatsApp number it sends from.");
-      const c = await supabase.from("campaigns").insert({ name: f.name.trim(), goal: f.goal, agent_id: pick.agent_id, number_id: pick.number_id, brief: { goal: f.goal, tone: "friendly" } }).select("id").single().then(must);
+      const c = await supabase.from("campaigns").insert({ name: f.name.trim(), goal: f.goal, agent_id: pick.agent_id, number_id: pick.number_id, wizard_step: 2, brief: { goal: f.goal, tone: "friendly" } }).select("id").single().then(must);
       await supabase.from("campaign_messages").insert([1, 2, 3].map((p) => ({ campaign_id: c.id, position: p, delay_days: p === 1 ? 0 : p === 2 ? 2 : 4 })));
       nav(`/campaigns/${c.id}`);
     } catch (err) { setError(err); setBusy(false); }
   }
 
   return (
-    <Modal title="New campaign" sub="You can change the name and goal later. The sending number stays fixed." onClose={onClose}
-      footer={<><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" form="new-camp" disabled={busy || !canCreate}>{busy ? "Creating…" : "Create draft"}</button></>}>
-      <form id="new-camp" className="stack" onSubmit={submit}>
+    <Modal wide title="Start a new campaign" sub="Three quick choices. Everything can be changed in the next steps." onClose={onClose}
+      footer={<>
+        <span className="nc-next small muted">Next: upload your leads</span>
+        <button type="button" className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" form="new-camp" disabled={busy || !canCreate}>{busy ? "Creating…" : "Create and add leads →"}</button>
+      </>}>
+      <form id="new-camp" className="nc" onSubmit={submit} noValidate>
         <ErrorNote error={error} />
         {!opts ? <Spinner /> : !canCreate ? <NoNumberNote isAdmin={isAdmin} without={opts.without} self={!isAdmin} /> : (
           <>
-            <Field label="Campaign name" id="nc-name" hint="Only you and your admins see this.">
-              <input id="nc-name" className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="e.g. Durbanville valuations – March" autoFocus />
-            </Field>
-            <fieldset className="field" style={{ border: 0, padding: 0, margin: 0 }}>
-              <legend style={{ fontWeight: 500, marginBottom: 6 }}>What’s it for?</legend>
-              <div className="goal-grid">
+            <div className="field">
+              <span className="wz-label" id="nc-goal"><span className="nc-n">1</span>What’s it for?</span>
+              <div className="wz-opts g3 nc-goals" role="radiogroup" aria-labelledby="nc-goal">
                 {GOALS.map(([k, l, d]) => (
-                  <label key={k} className={`goal-opt ${f.goal === k ? "on" : ""}`}>
-                    <input type="radio" name="goal" value={k} checked={f.goal === k} onChange={() => setF({ ...f, goal: k })} />
-                    <span className="goal-text"><strong>{l}</strong><span className="cell-sub">{d}</span></span>
-                  </label>
+                  <button type="button" key={k} role="radio" aria-checked={f.goal === k} className={`wz-opt ${f.goal === k ? "on" : ""}`} onClick={() => chooseGoal(k)}>
+                    <span className="wz-ic" aria-hidden="true">{GOAL_ICON[k] ?? "•"}</span><b>{l}</b><small>{d}</small>
+                  </button>
                 ))}
               </div>
-            </fieldset>
-            {isAdmin ? (
-              <Field label="Sends from" id="nc-num" hint={`Every message in this campaign goes from this one number, and replies go to its agent.${opts.test ? " Testing without WhatsApp is on, so agents without a number are listed for test campaigns." : opts.without.length ? ` Agents without a number aren’t listed: ${opts.without.map((x) => x.full_name).join(", ")}.` : ""}`}>
-                <select id="nc-num" className="select" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })}>
-                  <option value="">Choose a WhatsApp number…</option>
-                  {opts.options.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
-                </select>
-              </Field>
-            ) : (
-              <p className="small muted" style={{ margin: 0 }}>Sends from your WhatsApp number{opts.mine.phone_last4 ? ` ending ${opts.mine.phone_last4}` : ""}, and only that number.</p>
-            )}
+            </div>
+            <div className="field">
+              <span className="wz-label" id="nc-num"><span className="nc-n">2</span>Which number sends it?</span>
+              {isAdmin ? (
+                opts.options.length > 6 ? (
+                  <select className="select" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} aria-labelledby="nc-num">
+                    <option value="">Choose a WhatsApp number…</option>
+                    {opts.options.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+                  </select>
+                ) : (
+                  <div className={`wz-opts g2 ${tried && !pick ? "nc-missing" : ""}`} role="radiogroup" aria-labelledby="nc-num">
+                    {opts.options.map((o) => (
+                      <button type="button" key={o.key} role="radio" aria-checked={f.key === o.key} className={`wz-opt ${f.key === o.key ? "on" : ""}`} onClick={() => setF({ ...f, key: o.key })}>
+                        <b>{o.testOnly ? `${o.agent} · no number` : `Number ending ${o.last4 ?? "?"}`}</b>
+                        <small>{o.testOnly ? "Test campaign only: it won’t send" : <>{o.agent}{o.status ? <> · <span className={o.status === "ok" ? "t-okc" : "t-warnc"}>● {NUMBER_STATUS[o.status]?.[0] ?? o.status}</span></> : null}</>}</small>
+                      </button>
+                    ))}
+                  </div>
+                )
+              ) : (
+                <div className="wz-fixed"><b>Your number ending {opts.mine.phone_last4 ?? "?"}</b><span className="muted small"><span className={opts.mine.status === "ok" ? "t-okc" : "t-warnc"}>● {NUMBER_STATUS[opts.mine.status]?.[0] ?? opts.mine.status}</span></span></div>
+              )}
+              {tried && !pick ? <span className="hint wf-bad">Choose the number this campaign sends from.</span>
+                : <span className="hint">Every message goes from this one number, and replies go to its agent.{isAdmin && opts.without.length && !opts.test ? ` Not listed (no number yet): ${opts.without.map((x) => x.full_name).join(", ")}.` : ""}</span>}
+            </div>
+            <Field label={<><span className="nc-n">3</span>Campaign name</>} id="nc-name" hint={f.custom ? "Only you and your admins see this." : "We’ve suggested one; type over it if you like. Only you and your admins see it."}>
+              <input id="nc-name" className={`input ${tried && !f.name.trim() ? "input-bad" : ""}`} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value, custom: true })} placeholder="e.g. Durbanville valuations – March" />
+            </Field>
           </>
         )}
       </form>

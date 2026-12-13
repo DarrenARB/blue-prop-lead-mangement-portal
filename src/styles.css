@@ -977,3 +977,19 @@ tr.is-picked td { background: #EEF0FA; }
   .wf-next { flex: 1; padding: 0 14px; font-size: 14.5px; }
   .wz-foot { gap: 8px; }
 }
+
+/* New campaign form */
+.nc { display: flex; flex-direction: column; gap: 22px; }
+.nc-n { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--navy); color: #fff; font-size: 11.5px; font-weight: 700; margin-right: 8px; vertical-align: 1px; }
+.nc .wz-label, .nc .field > label { display: flex; align-items: center; font-weight: 600; font-size: 14px; color: var(--navy); }
+.nc-goals .wz-opt { min-height: 0; padding-top: 12px; padding-bottom: 12px; }
+.nc-goals .wz-ic { width: 30px; height: 30px; font-size: 15px; }
+.nc-missing .wz-opt { border-color: #F2B8A6; }
+.nc-next { margin-right: auto; align-self: center; }
+@media (max-width: 640px) {
+  .nc-goals { grid-template-columns: 1fr 1fr !important; }
+  .nc-goals .wz-opt small { display: none; }
+  .nc-goals .wz-opt { padding: 10px 34px 10px 12px; }
+  .nc-goals .wz-opt.on::after { top: 8px; right: 8px; }
+  .nc-next { display: none; }
+}
