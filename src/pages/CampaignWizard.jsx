@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { callFn, must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
-import { ADDRESS_FALLBACK, NUMBER_STATUS, contactAddress, fmtDateTime, fmtPhone } from "../lib/format";
+import { ADDRESS_FALLBACK, NUMBER_STATUS, ago, contactAddress, fmtDateTime, fmtPhone } from "../lib/format";
 import { downloadCsv, guessField, parseCsv, readFile } from "../lib/csv";
-import { Badge, ErrorNote, Icon, ICONS, Spinner, useToast } from "../components/ui";
-import { CAMPAIGN_STATUS, DuplicateCampaign, GOALS, GOAL_ICON, NoNumberNote, agentsWithNumbers, canDuplicate, goalLabel, myNumber, suggestName, viewOf } from "./Campaigns";
+import { Badge, ErrorNote, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
+import { CAMPAIGN_STATUS, DuplicateCampaign, GOALS, GOAL_ICON, NoNumberNote, agentsWithNumbers, canDuplicate, goalLabel, healthOf, myNumber, suggestName, viewOf } from "./Campaigns";
 import { Avatar } from "../components/Avatar";
 import bgCoast from "../assets/campaign/coast.webp";
 import bgCoastWide from "../assets/campaign/coast-wide.webp";
@@ -1016,36 +1016,447 @@ function Launched({ c, ctx, result, onWatch }) {
   );
 }
 
-// Launched (or someone else's) campaign: a normal page with its progress, controls and details.
+// ============================================================================================
+// One campaign, after launch (redesigned 13 Dec 2026): who it's for (with their photo), its health and the
+// controls (pause, resume, stop, edit) up top, then tabs: Overview (today's sending, numbers, funnel, is it
+// worth it, latest hot leads), Schedule (the window and the next 7 sending days, projected from each person's
+// step), Messages (the three messages as people see them) and People (everyone and where they're up to).
+// ============================================================================================
+const CP_TABS = [["overview", "Overview"], ["schedule", "Schedule"], ["messages", "Messages"], ["people", "People"]];
+const DAY_NAMES = { 1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun" };
+const LEAD_FILTERS = [["all", "Everyone"], ["waiting", "Not sent yet"], ["sent", "Messaged, no reply"], ["replied", "Replied"], ["hot", "Hot"], ["failed", "Failed"], ["stopped", "Stopped"]];
+const nfz = (n) => Number(n ?? 0).toLocaleString("en-ZA");
+const pc = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+const isoDay = (d) => d.toLocaleDateString("en-CA", { timeZone: "Africa/Johannesburg" });
+const weekdayOf = (iso) => { const g = new Date(`${iso}T12:00:00Z`).getUTCDay(); return g === 0 ? 7 : g; };
+const nowHM = () => new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Johannesburg" });
+const dayLabel = (iso, today) => (iso === today ? "Today" : iso === addDays(today, 1) ? "Tomorrow" : new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-ZA", { weekday: "long", timeZone: "UTC" }));
+const dateLabel = (iso) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-ZA", { day: "numeric", month: "short", timeZone: "UTC" });
+
 function CampaignPage({ c, ctx, msgs, reload, dup, setDup, readOnlyDraft }) {
   const { profile, isAdmin } = useAuth();
+  const toast = useToast();
+  const [params, setParams] = useSearchParams();
+  const tab = CP_TABS.some((t) => t[0] === params.get("tab")) ? params.get("tab") : "overview";
+  const setTab = (t) => { const n = new URLSearchParams(params); n.set("tab", t); setParams(n, { replace: true }); };
+  const [d, setD] = useState(null); // stats, everyone's stats, leads, conversations, hot leads, holidays
+  const [busy, setBusy] = useState("");
+  const [editing, setEditing] = useState(false);
+  const canAct = isAdmin || c.agent_id === profile.id;
+  const today = localToday();
+
+  const loadData = useCallback(async () => {
+    const [all, leads, convs, hot, hols] = await Promise.all([
+      supabase.rpc("campaign_stats").then((r) => r.data ?? []),
+      supabase.from("leads").select("id, state, current_step, last_event_at, created_at, contact_id, lemlist_error, contact:contacts(first_name, last_name, phone_e164, suburb, unit, complex, street_number, street)").eq("campaign_id", c.id).order("created_at").limit(5000).then((r) => r.data ?? []),
+      supabase.from("conversations").select("id, contact_id, score, unread, opt_out, last_message_at").eq("campaign_id", c.id).then((r) => r.data ?? []),
+      supabase.from("hot_leads").select("contact_id, conversation_id, source, created_at, contact:contacts(first_name, last_name, suburb)").eq("campaign_id", c.id).eq("active", true).order("created_at", { ascending: false }).then((r) => r.data ?? []),
+      supabase.rpc("sa_public_holidays", { p_from: today, p_to: addDays(today, 30) }).then((r) => r.data ?? []),
+    ]);
+    setD({ s: all.find((x) => x.campaign_id === c.id) ?? ZERO_STATS, all, leads, convs, hot, hols: new Map(hols.map((h) => [h.day, h.name])) });
+  }, [c.id, c.status, c.updated_at, today]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => { // keep a launching campaign fresh
+    if (c.status !== "launching" && c.status !== "running") return;
+    const t = setInterval(() => { if (c.status === "launching") reload(); loadData(); }, c.status === "launching" ? 10000 : 60000);
+    return () => clearInterval(t);
+  }, [c.status, reload, loadData]);
+
+  async function act(action) {
+    const msg = {
+      pause: "Pause sending? Nobody gets a message until you resume, and everyone keeps their place.",
+      resume: "Resume sending? Messages carry on in the next sending window.",
+      stop: "Stop this campaign for good? People who haven’t replied won’t get any more messages. Replies still come to the Inbox. This can’t be undone.",
+    }[action];
+    if (!window.confirm(msg)) return;
+    setBusy(action);
+    try { await callFn("lemlist", { action, campaign_id: c.id }); toast({ pause: "Paused", resume: "Sending again", stop: "Stopped" }[action]); await reload(); loadData(); }
+    catch (e) { toast(e.message, "bad"); } finally { setBusy(""); }
+  }
+
+  const n = ctx.number;
+  const health = healthOf({ ...c, s: d?.s ?? ZERO_STATS, number: n });
+  const stage = c.status === "launching" ? STAGE_TEXT[c.launch_stage] : "";
+  const finished = ["stopped", "ended"].includes(c.status);
   return (
-    <>
-      <div className="page-head">
-        <div>
-          <p className="eyebrow"><Link to={`/campaigns?view=${viewOf(c.status)}`}>Campaigns · {c.status === "draft" ? "Drafts" : viewOf(c.status) === "live" ? "Live" : "Finished"}</Link></p>
-          <h1>{c.name} <Badge tone={CAMPAIGN_STATUS[c.status]?.[1]}>{CAMPAIGN_STATUS[c.status]?.[0]}</Badge>{c.is_test && <> <Badge tone="warn">Test</Badge></>}</h1>
-          {readOnlyDraft && <p className="muted">You can view this draft, but only its agent or an admin can change it.</p>}
+    <div className="cp">
+      <p className="eyebrow"><Link to={`/campaigns?view=${viewOf(c.status)}`}>← Campaigns · {c.status === "draft" ? "Drafts" : viewOf(c.status) === "live" ? "Live" : "Finished"}</Link></p>
+      <header className="cp-head">
+        <Avatar person={ctx.agent} size={64} ring />
+        <div className="cp-title">
+          <div className="cp-badges">
+            <span className={`cv-health h-${health.k}`}><span className="cv-dot" aria-hidden="true" />{health.label}</span>
+            {c.is_test && <Badge tone="warn">Test</Badge>}{c.is_demo && <Badge>Demo</Badge>}
+          </div>
+          <h1>{c.name}</h1>
+          <div className="cp-meta">
+            <span>For <b>{c.agent_id === profile.id ? `you (${ctx.agent?.full_name ?? ""})` : ctx.agent?.full_name ?? "—"}</b></span>
+            <span>{GOAL_ICON[c.goal]} {goalLabel(c.goal)}</span>
+            <span>{n ? <>Number ending {n.phone_last4 ?? "?"} <span className={n.status === "ok" ? "t-okc" : "t-warnc"} title={NUMBER_STATUS[n.status]?.[0]}>●</span></> : "No number"}</span>
+            {c.launched_at && <span>Launched {fmtDateTime(c.launched_at)}</span>}
+          </div>
         </div>
-        {canDuplicate(c, profile, isAdmin) && <button className="btn" onClick={() => setDup(true)}><Icon d={ICONS.copy} />Duplicate</button>}
-      </div>
-      {dup && <DuplicateCampaign campaign={c} onClose={() => setDup(false)} />}
-      {c.status !== "draft" && <LivePanel c={c} canAct={isAdmin || c.agent_id === profile.id} reload={reload} />}
-      <section className="card">
-        <h2 style={{ marginTop: 0 }}>Campaign details</h2>
-        <Summary c={c} ctx={ctx} msgs={msgs} />
-      </section>
-      {ctx.leads > 0 && (
-        <section className="card" style={{ marginTop: 18 }}>
-          <h2 style={{ marginTop: 0 }}>People in this campaign</h2>
-          <LeadList c={c} uploadId={ctx.upload?.id} leftOut={Object.values(ctx.upload?.rejected ?? {}).reduce((a, b) => a + b, 0)} total={ctx.leads} shotgun={ctx.upload?.rejected?.shotgun ?? 0} />
-        </section>
+        <div className="cp-actions">
+          {canAct && c.status === "running" && <button className="btn" onClick={() => act("pause")} disabled={!!busy}><span aria-hidden="true">❚❚</span>{busy === "pause" ? "Pausing…" : "Pause"}</button>}
+          {canAct && (c.status === "paused" || c.status === "blocked") && c.lemlist_campaign_id && !c.is_test && <button className="btn btn-primary" onClick={() => act("resume")} disabled={!!busy}><span aria-hidden="true">▶</span>{busy === "resume" ? "Resuming…" : "Resume"}</button>}
+          {canAct && !finished && c.status !== "draft" && <button className="btn" onClick={() => setEditing(true)}><Icon d={ICONS.sliders} />Edit</button>}
+          {canDuplicate(c, profile, isAdmin) && <button className="btn" onClick={() => setDup(true)}><Icon d={ICONS.copy} />Duplicate</button>}
+          {canAct && ["running", "paused", "blocked", "launching"].includes(c.status) && c.lemlist_campaign_id && <button className="btn btn-danger" onClick={() => act("stop")} disabled={!!busy}>{busy === "stop" ? "Stopping…" : "Stop"}</button>}
+        </div>
+      </header>
+      {(health.k === "bad" || health.k === "risk" || stage || c.status === "paused" || readOnlyDraft) && (
+        <div className={`cp-banner ${health.k === "bad" ? "bad" : health.k === "risk" || c.status === "paused" ? "warn" : ""}`} role="status">
+          <b>{readOnlyDraft ? "Draft" : stage || health.label}:</b> {readOnlyDraft ? "You can view this draft, but only its agent or an admin can change it." : c.launch_error || health.why}
+          {c.launch_error && c.status === "draft" ? " Open it and use “Try launching again” on the last step; nothing is sent twice." : ""}
+        </div>
       )}
-    </>
+      {dup && <DuplicateCampaign campaign={c} onClose={() => setDup(false)} />}
+      {editing && <EditLive c={c} onClose={() => setEditing(false)} onSaved={async () => { setEditing(false); await reload(); loadData(); }} />}
+
+      <div className="tabs cp-tabs" role="tablist" aria-label="Campaign sections">
+        {CP_TABS.map(([k, l]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={`tab ${tab === k ? "active" : ""}`} onClick={() => setTab(k)}>
+            {l}{k === "people" && d ? <span className="tab-n">{nfz(d.s.total)}</span> : null}
+          </button>
+        ))}
+      </div>
+      {!d ? <Spinner /> : tab === "overview" ? <Overview c={c} ctx={ctx} msgs={msgs} d={d} today={today} goTab={setTab} />
+        : tab === "schedule" ? <ScheduleTab c={c} msgs={msgs} d={d} today={today} canEdit={canAct && !finished && c.status !== "draft"} onEdit={() => setEditing(true)} />
+        : tab === "messages" ? <MessagesTab c={c} ctx={ctx} msgs={msgs} d={d} />
+        : <PeopleTab c={c} d={d} />}
+    </div>
+  );
+}
+const ZERO_STATS = { total: 0, waiting: 0, sent: 0, delivered: 0, read: 0, replied: 0, failed: 0, stopped: 0, on_step1: 0, on_step2: 0, on_step3: 0, hot: 0, opt_outs: 0 };
+
+// Works out, per day, how many first messages and follow-ups are due: people not sent yet go on the next sending
+// day; someone on message 1 gets message 2 "delay" days after their last message, and so on. lemlist does the
+// actual sending inside the window, a few minutes apart, so these are close estimates.
+function projectSends(c, msgs, d, today, days = 7) {
+  const live = c.status === "running" || c.status === "launching";
+  const sch = c.schedule ?? {};
+  const sendDays = sch.days ?? [];
+  const firstDay = sch.start_date && sch.start_date > today ? sch.start_date : today;
+  const pastToday = nowHM() >= (sch.end ?? "17:00");
+  const can = (iso) => sendDays.includes(weekdayOf(iso)) && !(sch.skip_holidays !== false && d.hols.has(iso)) && iso >= firstDay && !(iso === today && pastToday);
+  const nextSend = (iso) => { let x = iso < today ? today : iso; for (let i = 0; i < 60 && !can(x); i++) x = addDays(x, 1); return x; };
+  const out = new Map();
+  const add = (iso, k) => { if (!out.has(iso)) out.set(iso, [0, 0, 0]); out.get(iso)[k]++; };
+  if (live) {
+    const d2 = Number(msgs[1]?.delay_days) || 2, d3 = Number(msgs[2]?.delay_days) || 4;
+    for (const l of d.leads) {
+      if (["ready", "queued"].includes(l.state)) add(nextSend(firstDay), 0);
+      else if (["sent", "delivered", "read"].includes(l.state)) {
+        const step = l.current_step ?? 1;
+        if (step >= 3) continue;
+        const last = l.last_event_at ? isoDay(new Date(l.last_event_at)) : today;
+        add(nextSend(addDays(last, step === 1 ? d2 : d3)), step === 1 ? 1 : 2);
+      }
+    }
+  }
+  const list = [];
+  for (let i = 0; i < days; i++) {
+    const iso = addDays(today, i);
+    const why = !live ? null : !sendDays.includes(weekdayOf(iso)) ? "Not a sending day" : sch.skip_holidays !== false && d.hols.has(iso) ? d.hols.get(iso) : iso < firstDay ? "Before the start date" : iso === today && pastToday ? "Today’s window has closed" : null;
+    list.push({ iso, counts: out.get(iso) ?? [0, 0, 0], off: why });
+  }
+  return { list, later: [...out.entries()].filter(([k]) => k > addDays(today, days - 1)).reduce((a, [, v]) => a + v[0] + v[1] + v[2], 0) };
+}
+
+function Overview({ c, ctx, msgs, d, today, goTab }) {
+  const s = d.s;
+  const sch = c.schedule ?? {};
+  const { list } = projectSends(c, msgs, d, today);
+  const t = list[0];
+  const todayTotal = t.counts[0] + t.counts[1] + t.counts[2];
+  const hm = nowHM();
+  const windowState = c.status === "paused" ? "Paused" : c.status === "stopped" || c.status === "ended" ? "Finished" : t.off ? t.off : hm < sch.start ? `Window opens at ${sch.start}` : hm < sch.end ? "Sending now" : "Finished for today";
+  const nextDay = list.find((x, i) => i > 0 && x.counts.some(Boolean));
+  // is it worth it: this campaign against the agent's other campaigns and the whole company
+  const others = d.all.filter((x) => x.campaign_id !== c.id && x.sent > 0);
+  const sum = (arr, k) => arr.reduce((a, x) => a + (x[k] ?? 0), 0);
+  const companyHot = pc(sum(others, "hot"), sum(others, "sent"));
+  const companyReply = pc(sum(others, "replied"), sum(others, "sent"));
+  const hotRate = pc(s.hot, s.sent), replyRate = pc(s.replied, s.sent);
+  const projected = s.sent >= 10 ? Math.round((s.hot / s.sent) * s.total) : null;
+  const firstReplyMins = s.first_reply_at && c.launched_at ? Math.max(0, Math.round((new Date(s.first_reply_at) - new Date(c.launched_at)) / 60000)) : null;
+  const funnel = [["Messaged", s.sent, s.total], ["Delivered", s.delivered, s.sent], ["Read", s.read, s.sent], ["Replied", s.replied, s.sent], ["Hot leads", s.hot, s.sent]];
+  const byContact = new Map(d.convs.map((x) => [x.contact_id, x]));
+  return (
+    <div className="cp-grid">
+      <section className="cp-today">
+        <div className="cp-today-head">
+          <div><span className="cp-k">{dayLabel(today, today)} · {dateLabel(today)}</span><h2>{c.status === "running" || c.status === "launching" ? (todayTotal ? `About ${nfz(todayTotal)} message${todayTotal === 1 ? "" : "s"} go out today` : "Nothing goes out today") : c.status === "paused" ? "Paused: nothing goes out" : "This campaign has finished"}</h2></div>
+          <span className={`cp-win ${windowState === "Sending now" ? "on" : ""}`}><span className="cv-dot" aria-hidden="true" />{windowState}</span>
+        </div>
+        {(c.status === "running" || c.status === "launching") && (
+          <div className="cp-today-split">
+            <div><b>{nfz(t.counts[0])}</b><span>First messages</span></div>
+            <div><b>{nfz(t.counts[1])}</b><span>Follow-ups (message 2)</span></div>
+            <div><b>{nfz(t.counts[2])}</b><span>Last messages (message 3)</span></div>
+            <div className="cp-today-when"><span>Sends {daysSummary(sch.days ?? [])} · {sch.start}–{sch.end}</span><span className="muted">{nextDay ? `Next: ${dayLabel(nextDay.iso, today)}, about ${nfz(nextDay.counts.reduce((a, b) => a + b, 0))}` : "Nothing else planned this week"}</span><button type="button" className="link-btn small" onClick={() => goTab("schedule")}>See the week →</button></div>
+          </div>
+        )}
+      </section>
+
+      <div className="cv-kpis cp-kpis">
+        <Stat label="People in campaign" value={nfz(s.total)} sub={`${nfz(s.waiting)} not sent yet`} />
+        <Stat label="Messaged" value={nfz(s.sent)} sub={`${pc(s.sent, s.total)}% of everyone`} bar={pc(s.sent, s.total)} />
+        <Stat label="Replies" value={nfz(s.replied)} sub={`${replyRate}% reply rate`} />
+        <Stat label="Hot leads" value={nfz(s.hot)} sub={s.sent ? `${hotRate}% of people messaged` : "None yet"} accent />
+        <Stat label="Opted out" value={nfz(s.opt_outs)} sub={s.failed ? `${nfz(s.failed)} messages failed` : "Asked not to be contacted"} />
+      </div>
+
+      <section className="card cp-funnel">
+        <h3>From message to hot lead</h3>
+        {funnel.map(([l, v, of]) => (
+          <div key={l} className="cp-frow">
+            <span className="cp-fl">{l}</span>
+            <span className="cp-fbar"><span style={{ width: `${pc(v, Math.max(s.total, 1))}%` }} className={l === "Hot leads" ? "hot" : l === "Replied" ? "rep" : ""} /></span>
+            <span className="cp-fv"><b>{nfz(v)}</b> <span className="muted">{of ? `${pc(v, of)}%` : ""}</span></span>
+          </div>
+        ))}
+        <p className="hint" style={{ margin: "8px 0 0" }}>Percentages after “Messaged” are of the people messaged.</p>
+      </section>
+
+      <section className="card cp-worth">
+        <h3>Is it worth it?</h3>
+        {s.sent < 10 ? <p className="muted">Check back once at least 10 people have been messaged. So far {nfz(s.sent)} {s.sent === 1 ? "has" : "have"}.</p> : (
+          <>
+            <div className="cp-big"><b>{s.sent ? (s.hot / s.sent * 100).toFixed(1) : 0}</b><span>hot leads for every 100 people messaged</span></div>
+            <ul className="cp-worth-list">
+              <li><Cmp a={hotRate} b={companyHot} unit="%" /> hot rate vs {companyHot}% across other campaigns</li>
+              <li><Cmp a={replyRate} b={companyReply} unit="%" /> reply rate vs {companyReply}% across other campaigns</li>
+              {projected != null && s.waiting + (s.on_step1 + s.on_step2) > 0 && <li><span className="cp-dot ok" />At this rate it should finish with about <b>{nfz(projected)}</b> hot leads</li>}
+              {firstReplyMins != null && <li><span className="cp-dot" />First reply came {firstReplyMins < 60 ? `${firstReplyMins} min` : firstReplyMins < 1440 ? `${Math.round(firstReplyMins / 60)} h` : `${Math.round(firstReplyMins / 1440)} days`} after launch</li>}
+            </ul>
+          </>
+        )}
+      </section>
+
+      <section className="card cp-hot">
+        <div className="cp-hot-head"><h3>Latest hot leads</h3>{d.hot.length > 0 && <Link to="/hot" className="small">All hot leads →</Link>}</div>
+        {d.hot.length === 0 ? <p className="muted">No hot leads yet. When someone replies with real interest, the AI marks them hot and they show here.</p> : (
+          <ul className="cp-hot-list">
+            {d.hot.slice(0, 5).map((h) => { const cv = byContact.get(h.contact_id); return (
+              <li key={h.contact_id}>
+                <span className="cp-flame" aria-hidden="true">🔥</span>
+                <div><b>{[h.contact?.first_name, h.contact?.last_name].filter(Boolean).join(" ") || "Someone"}</b><span className="muted small">{h.contact?.suburb ? `${h.contact.suburb} · ` : ""}{h.source === "manual" ? "marked by hand" : `AI score ${cv?.score ?? "—"}`} · {ago(h.created_at)}</span></div>
+                {(h.conversation_id || cv) && <Link className="btn btn-sm" to={`/inbox?open=${h.conversation_id ?? cv.id}`}>Open chat</Link>}
+              </li>
+            ); })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+function Stat({ label, value, sub, bar, accent }) {
+  return (
+    <div className={`cv-kpi ${accent ? "accent" : ""}`}>
+      <span className="cv-kl">{label}</span><span className="cv-kv">{value}</span>
+      {bar != null && <span className="cv-kbar"><span style={{ width: `${bar}%` }} /></span>}
+      <span className="cv-ks">{sub}</span>
+    </div>
+  );
+}
+function Cmp({ a, b, unit }) {
+  const up = a > b, same = a === b;
+  return <span className={`cp-cmp ${same ? "" : up ? "up" : "down"}`}>{same ? "=" : up ? "▲" : "▼"} {a}{unit}</span>;
+}
+
+function ScheduleTab({ c, msgs, d, today, canEdit, onEdit }) {
+  const sch = c.schedule ?? {};
+  const { list, later } = projectSends(c, msgs, d, today);
+  const max = Math.max(1, ...list.map((x) => x.counts[0] + x.counts[1] + x.counts[2]));
+  const live = c.status === "running" || c.status === "launching";
+  const d2 = Number(msgs[1]?.delay_days) || 0, d3 = Number(msgs[2]?.delay_days) || 0;
+  return (
+    <div className="cp-sched">
+      <section className="card cp-window">
+        <div className="cp-hot-head"><h3>When it sends</h3>{canEdit && <button className="btn btn-sm" onClick={onEdit}>Change days or hours</button>}</div>
+        <div className="cp-days">{[1, 2, 3, 4, 5, 6, 7].map((n) => <span key={n} className={(sch.days ?? []).includes(n) ? "on" : ""}>{DAY_NAMES[n]}</span>)}</div>
+        <dl className="cp-dl">
+          <div><dt>Hours</dt><dd>{sch.start}–{sch.end}, South African time</dd></div>
+          <div><dt>Started</dt><dd>{sch.start_date ? dateLabel(sch.start_date) : c.launched_at ? fmtDateTime(c.launched_at) : "On launch"}</dd></div>
+          <div><dt>Public holidays</dt><dd>{sch.skip_holidays === false ? "Sends on holidays too" : "Skipped: it pauses and carries on the next working day"}</dd></div>
+          <div><dt>Follow-ups</dt><dd>Message 2 goes {daysText(d2)} after message 1, message 3 {daysText(d3)} after that, only to people who haven’t replied</dd></div>
+        </dl>
+      </section>
+      <section className="card">
+        <h3>The next 7 days</h3>
+        {!live ? <p className="muted">{c.status === "paused" ? "Paused, so nothing is planned. Resume it to carry on." : "This campaign isn’t sending, so nothing is planned."}</p> : (
+          <>
+            <div className="cp-week">
+              {list.map((x) => {
+                const tot = x.counts[0] + x.counts[1] + x.counts[2];
+                return (
+                  <div key={x.iso} className={`cp-wd ${x.off ? "off" : ""} ${x.iso === today ? "today" : ""}`}>
+                    <span className="cp-wdn">{dayLabel(x.iso, today)}</span>
+                    <span className="cp-wdd">{dateLabel(x.iso)}</span>
+                    <div className="cp-wbar" aria-hidden="true">
+                      {[0, 1, 2].map((k) => x.counts[k] > 0 && <span key={k} className={`m${k + 1}`} style={{ height: `${(x.counts[k] / max) * 100}%` }} />)}
+                    </div>
+                    <b>{x.off ? "—" : nfz(tot)}</b>
+                    <span className="cp-wdw">{x.off ?? (tot ? [x.counts[0] && `${x.counts[0]} first`, x.counts[1] && `${x.counts[1]} msg 2`, x.counts[2] && `${x.counts[2]} msg 3`].filter(Boolean).join(" · ") : "Nothing due")}</span>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="cv-legend" style={{ marginTop: 12 }}><span><i className="m1" />First message</span><span><i className="m2" />Message 2</span><span><i className="m3" />Message 3</span>{later > 0 && <span className="muted">+ about {nfz(later)} after this week</span>}</div>
+            <p className="hint" style={{ margin: "10px 0 0" }}>Estimates from where each person is up to. lemlist sends inside the window a few minutes apart, and anyone who replies drops out of the follow-ups.</p>
+          </>
+        )}
+      </section>
+    </div>
   );
 }
 
-// Dates are compared as YYYY-MM-DD in the company's time zone (South Africa), not the browser's or UTC.
+function MessagesTab({ c, ctx, msgs, d }) {
+  const s = d.s;
+  let day = 0;
+  const reached = [s.sent, s.on_step2 + s.on_step3, s.on_step3];
+  return (
+    <div className="cp-msgs">
+      <p className="note note-info small">Messages can’t be changed once a campaign is live (lemlist already has them). To send different wording, duplicate this campaign, change the messages and launch the copy to a fresh list.</p>
+      {msgs.map((m, i) => {
+        if (i) day += Number(m.delay_days) || 0;
+        return (
+          <section key={i} className="card cp-msg">
+            <div className="cp-msg-side">
+              <span className="fz-dot c" aria-hidden="true">{i + 1}</span>
+              <div><b>{["First message", "Follow-up", "Last message"][i]}</b><span className="muted small">{i === 0 ? "Launch day, to everyone" : `Day ${day}, only if no reply`}</span></div>
+              {c.status !== "draft" && <div className="cp-msg-n"><b>{nfz(reached[i])}</b><span className="muted small">people reached</span></div>}
+            </div>
+            <div className="cp-msg-body">
+              <div className="wa-bubble cp-bubble">{m.body.trim() ? fill(m.body, ctx.sample) : <span className="muted">Not written</span>}</div>
+              <p className="hint" style={{ margin: 0 }}>Shown for {ctx.sample?.first_name ?? "Thandi"}. Each person sees their own name and details.</p>
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function PeopleTab({ c, d }) {
+  const [f, setF] = useState("all");
+  const [q, setQ] = useState("");
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [f, q]);
+  const conv = new Map(d.convs.map((x) => [x.contact_id, x]));
+  const hot = new Set(d.hot.map((h) => h.contact_id));
+  const bucket = (l) => (hot.has(l.contact_id) ? "hot" : ["ready", "queued"].includes(l.state) ? "waiting" : ["sent", "delivered", "read"].includes(l.state) ? "sent" : l.state === "replied" ? "replied" : l.state === "failed" ? "failed" : "stopped");
+  const counts = { all: d.leads.length };
+  for (const l of d.leads) { const b = bucket(l); counts[b] = (counts[b] ?? 0) + 1; if (b === "hot") counts.replied = (counts.replied ?? 0) + 1; }
+  const needle = q.trim().toLowerCase(), digits = needle.replace(/\D/g, "");
+  const rows = d.leads.filter((l) => {
+    const b = bucket(l);
+    if (f !== "all" && !(b === f || (f === "replied" && b === "hot"))) return false;
+    const k = l.contact ?? {};
+    return !needle || `${k.first_name ?? ""} ${k.last_name ?? ""} ${k.suburb ?? ""}`.toLowerCase().includes(needle) || (digits.length >= 3 && (k.phone_e164 ?? "").replace(/\D/g, "").includes(digits.replace(/^0/, "")));
+  });
+  const pages = Math.max(1, Math.ceil(rows.length / 25));
+  const shown = rows.slice(page * 25, page * 25 + 25);
+  const STATE = { ready: "Not sent yet", queued: "Not sent yet", sent: "Sent", delivered: "Delivered", read: "Read", replied: "Replied", failed: "Failed", stopped: "Stopped", removed: "Removed" };
+  function download() {
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    downloadCsv(`${c.name} - people.csv`, ["First name,Surname,WhatsApp number,Suburb,Status,Message,Hot lead,AI score,Last activity", ...d.leads.map((l) => { const k = l.contact ?? {}; const cv = conv.get(l.contact_id); return [k.first_name, k.last_name, k.phone_e164, k.suburb, STATE[l.state] ?? l.state, l.current_step ? `${l.current_step} of 3` : "", hot.has(l.contact_id) ? "Yes" : "", cv?.score ?? "", l.last_event_at ?? ""].map(esc).join(","); })].join("\r\n"));
+  }
+  return (
+    <section className="card cp-people">
+      <div className="cp-pf">
+        <div className="cp-chips" role="tablist" aria-label="Show">
+          {LEAD_FILTERS.map(([k, l]) => (counts[k] || k === "all") ? <button key={k} role="tab" aria-selected={f === k} className={`cp-chip ${f === k ? "on" : ""} ${k}`} onClick={() => setF(k)}>{l} <span>{nfz(counts[k] ?? 0)}</span></button> : null)}
+        </div>
+        <input className="input wz-search" type="search" placeholder="Search name, phone or suburb" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search people" />
+      </div>
+      <div className="table-wrap">
+        <table className="wz-table">
+          <thead><tr><th>Name</th><th>WhatsApp number</th><th>Where they’re up to</th><th>Last activity</th><th>AI score</th><th /></tr></thead>
+          <tbody>
+            {shown.map((l) => {
+              const k = l.contact ?? {}; const cv = conv.get(l.contact_id); const b = bucket(l);
+              return (
+                <tr key={l.id}>
+                  <td className="cell-title">{[k.first_name, k.last_name].filter(Boolean).join(" ") || <span className="muted">No name</span>}{k.suburb && <div className="cell-sub">{k.suburb}</div>}</td>
+                  <td className="mono-num">{fmtPhone(k.phone_e164)}</td>
+                  <td>
+                    <span className={`wz-pill ${b === "hot" ? "hot" : b === "replied" ? "ok" : b === "failed" ? "bad" : b === "waiting" || b === "stopped" ? "muted" : "brand"}`}>{b === "hot" ? "🔥 Hot · replied" : STATE[l.state] ?? l.state}</span>
+                    {["sent", "delivered", "read", "replied"].includes(l.state) && l.current_step && <div className="cell-sub">Message {Math.min(l.current_step, 3)} of 3</div>}
+                    {l.lemlist_error && <div className="cell-sub wf-bad">{l.lemlist_error}</div>}
+                  </td>
+                  <td className="small">{l.last_event_at ? ago(l.last_event_at) : <span className="muted">—</span>}</td>
+                  <td>{cv?.score != null ? <span className={`cp-score ${cv.score >= 70 ? "hi" : cv.score >= 40 ? "mid" : ""}`}>{cv.score}</span> : <span className="muted">—</span>}</td>
+                  <td className="num">{cv && <Link className="btn btn-sm" to={`/inbox?open=${cv.id}`}>Open chat</Link>}</td>
+                </tr>
+              );
+            })}
+            {shown.length === 0 && <tr><td colSpan={6} className="muted">{needle ? "Nobody matches that search." : "Nobody here."}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div className="wz-pager">
+        <span className="hint">{rows.length ? `Showing ${page * 25 + 1}–${Math.min(rows.length, (page + 1) * 25)} of ${nfz(rows.length)}` : ""}</span>
+        <span className="wf-sp" />
+        {pages > 1 && <>
+          <button type="button" className="wz-pg" disabled={page === 0} onClick={() => setPage(page - 1)} aria-label="Previous page">‹</button>
+          <span className="small muted">Page {page + 1} of {pages}</span>
+          <button type="button" className="wz-pg" disabled={page >= pages - 1} onClick={() => setPage(page + 1)} aria-label="Next page">›</button>
+        </>}
+        <button type="button" className="btn btn-sm" onClick={download}><Icon d={ICONS.download} />Download all</button>
+      </div>
+    </section>
+  );
+}
+
+// Edit a live campaign: its name (portal only) and its sending days and hours (changed in lemlist too).
+function EditLive({ c, onClose, onSaved }) {
+  const toast = useToast();
+  const sch = c.schedule ?? {};
+  const [name, setName] = useState(c.name);
+  const [s, setS] = useState({ days: sch.days ?? [1, 2, 3, 4, 5], start: sch.start ?? "08:00", end: sch.end ?? "17:00", skip_holidays: sch.skip_holidays !== false });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const schedChanged = !same(s.days, sch.days ?? []) || s.start !== sch.start || s.end !== sch.end || s.skip_holidays !== (sch.skip_holidays !== false);
+  async function save() {
+    setError(null);
+    if (!name.trim()) return setError(new Error("Give the campaign a name."));
+    if (!s.days.length) return setError(new Error("Pick at least one sending day."));
+    if (s.start >= s.end) return setError(new Error("The end time must be after the start time."));
+    setBusy(true);
+    try {
+      if (name.trim() !== c.name) { const { error } = await supabase.from("campaigns").update({ name: name.trim() }).eq("id", c.id); if (error) throw error; }
+      if (schedChanged) await callFn("lemlist", { action: "update_schedule", campaign_id: c.id, schedule: s });
+      toast("Changes saved"); onSaved();
+    } catch (e) { setError(e); setBusy(false); }
+  }
+  return (
+    <Modal title="Edit campaign" sub="Change its name or when it sends. The messages and the people in it stay the same." onClose={onClose}
+      footer={<><button className="btn" onClick={onClose} disabled={busy}>Cancel</button><button className="btn btn-primary" onClick={save} disabled={busy}>{busy ? "Saving…" : "Save changes"}</button></>}>
+      <div className="stack">
+        <ErrorNote error={error} />
+        <div className="field"><label htmlFor="ed-name">Name</label><input id="ed-name" className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} /></div>
+        <div className="field">
+          <span className="wz-label">Sending days</span>
+          <div className="wz-chips" role="group" aria-label="Sending days">
+            {DAYS.map(([n, l]) => <button type="button" key={n} className={`wz-chip ${s.days.includes(n) ? "on" : ""}`} aria-pressed={s.days.includes(n)} onClick={() => setS({ ...s, days: s.days.includes(n) ? s.days.filter((x) => x !== n) : [...s.days, n].sort() })}>{l}</button>)}
+          </div>
+        </div>
+        <div className="wz-inline">
+          <label htmlFor="ed-a" className="small">From</label><input id="ed-a" className="input" type="time" value={s.start} onChange={(e) => setS({ ...s, start: e.target.value })} style={{ maxWidth: 140 }} />
+          <label htmlFor="ed-b" className="small">until</label><input id="ed-b" className="input" type="time" value={s.end} onChange={(e) => setS({ ...s, end: e.target.value })} style={{ maxWidth: 140 }} />
+        </div>
+        <div className="wz-hol">
+          <button type="button" role="switch" aria-checked={s.skip_holidays} className={`wz-switch ${s.skip_holidays ? "on" : ""}`} onClick={() => setS({ ...s, skip_holidays: !s.skip_holidays })} aria-label="Skip South African public holidays"><span /></button>
+          <div><b>Skip South African public holidays</b></div>
+        </div>
+        <p className="hint" style={{ margin: 0 }}>To change the messages, duplicate the campaign instead: messages can’t be edited once it’s live.</p>
+      </div>
+    </Modal>
+  );
+}
+
 export function localToday(tz = "Africa/Johannesburg") {
   return new Date().toLocaleDateString("en-CA", { timeZone: tz || "Africa/Johannesburg" });
 }

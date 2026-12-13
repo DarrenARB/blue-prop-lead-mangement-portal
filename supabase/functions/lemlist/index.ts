@@ -407,6 +407,27 @@ async function control(actor: Actor, what: "pause" | "resume" | "stop", id: stri
   return { status: (await loadCampaign(id)).status };
 }
 
+// Change the sending days and hours (and holiday skipping) of a launched campaign; the lemlist schedule follows.
+async function updateSchedule(actor: Actor, id: string, input: any) {
+  const c = await loadCampaign(id);
+  await mayAct(actor, c);
+  if (["stopped", "ended"].includes(c.status)) fail("This campaign has finished, so its schedule can’t change.");
+  const days = Array.isArray(input?.days) ? [...new Set(input.days.map(Number).filter((d: number) => d >= 1 && d <= 7))].sort() : [];
+  const start = String(input?.start ?? ""), end = String(input?.end ?? "");
+  if (!days.length) fail("Pick at least one sending day.");
+  if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end) || start >= end) fail("The end time must be after the start time.");
+  const schedule = { ...(c.schedule ?? {}), days, start, end, skip_holidays: input?.skip_holidays !== false };
+  let skdId = c.lemlist_schedule_id;
+  if (c.lemlist_campaign_id && !skdId) {
+    const list: any = await lemlistGet(`/campaigns/${c.lemlist_campaign_id}/schedules`);
+    skdId = (Array.isArray(list) ? list : list?.schedules ?? [])[0]?._id ?? null;
+  }
+  if (skdId) await lemlist("PATCH", `/schedules/${skdId}`, { name: `Portal · ${c.name}`.slice(0, 80), timezone: TZ, start, end, weekdays: days });
+  await db.from("campaigns").update({ schedule, ...(skdId ? { lemlist_schedule_id: skdId } : {}) }).eq("id", id);
+  await audit(actor, "campaign", `Changed the sending schedule of “${c.name}” to ${days.length} day(s), ${start}–${end}`, { campaign_id: id });
+  return { schedule };
+}
+
 // Every minute (pg_cron): finish launches, start campaigns on their start date, pause/resume for SA public holidays.
 async function tick(actor: Actor) {
   const out: string[] = [];
@@ -493,6 +514,7 @@ Deno.serve(async (req) => {
 
     if (action === "launch") return json({ ok: true, ...(await launch(actor, String(body.campaign_id ?? ""))) });
     if (action === "pause" || action === "resume" || action === "stop") return json({ ok: true, ...(await control(actor, action, String(body.campaign_id ?? ""))) });
+    if (action === "update_schedule") return json({ ok: true, ...(await updateSchedule(actor, String(body.campaign_id ?? ""), body.schedule)) });
 
     if (action === "set_key") {
       if (!actor.is_fin_link) throw new HttpError(403, "Only a Super Admin can change the lemlist API key.");
