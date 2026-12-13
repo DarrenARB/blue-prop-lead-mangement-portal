@@ -3,6 +3,7 @@ import { must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
 import { usePresentMode } from "../lib/present";
 import { downloadJobCardPdf } from "../lib/jobCardPdf";
+import Showcases from "./Showcases";
 import { GROUP_LABEL, PLAN_STATUS, fmtDate, fmtR } from "../lib/format";
 import { Badge, CopyButton, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
 
@@ -31,7 +32,7 @@ export default function Plan() {
   const [projectValue, setProjectValue] = useState(null);
   const [editValue, setEditValue] = useState(false);
   const [extras, setExtras] = useState([]);
-  const [tab, setTab] = useState("scope"); // scope | extras
+  const [tab, setTab] = useState(() => (window.location.hash.includes("tab=showcases") ? "showcases" : "scope")); // scope | extras | showcases
 
   const load = useCallback(async () => {
     try {
@@ -114,8 +115,12 @@ export default function Plan() {
         <button role="tab" aria-selected={tab === "extras"} className={`tab ${tab === "extras" ? "on" : ""}`} onClick={() => setTab("extras")}>
           Out of scope extras <span className="tab-n">{extras.length}</span>
         </button>
+        <button role="tab" aria-selected={tab === "showcases"} className={`tab ${tab === "showcases" ? "on" : ""}`} onClick={() => setTab("showcases")}>
+          Showcases &amp; sign-off
+        </button>
       </div>
 
+      {tab === "showcases" && <Showcases items={items} extras={extras} canEdit={isFinLink && !present} onChanged={load} />}
       {tab === "extras" && <Extras extras={extras} scopeItems={items} isFinLink={isFinLink && !present} showMoney={showMoney} onChanged={load} />}
 
       {tab === "scope" && (<>

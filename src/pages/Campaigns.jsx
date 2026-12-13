@@ -88,6 +88,7 @@ export default function Campaigns() {
   const { profile, isAdmin } = useAuth();
   const [rows, setRows] = useState(null);
   const [agents, setAgents] = useState([]);
+  const [branches, setBranches] = useState([]);
   const [error, setError] = useState(null);
   const [params, setParams] = useSearchParams();
   const [dup, setDup] = useState(null);
@@ -101,12 +102,14 @@ export default function Campaigns() {
 
   const load = async () => {
     try {
-      const [camps, stats, people, nums] = await Promise.all([
+      const [camps, stats, people, nums, brs] = await Promise.all([
         supabase.from("campaigns").select("id, name, goal, status, wizard_step, agent_id, number_id, branch_id, created_at, updated_at, launched_at, brief, schedule, is_demo, is_test, launch_stage, launch_error, paused_reason").order("updated_at", { ascending: false }).then(must),
         supabase.rpc("campaign_stats").then(must),
         supabase.from("profiles").select("id, full_name, avatar_url, role").then(must),
         supabase.rpc("list_whatsapp_numbers").then((r) => r.data ?? []),
+        supabase.from("branches").select("id, name").order("name").then((r) => r.data ?? []),
       ]);
+      setBranches(brs);
       const st = Object.fromEntries((stats ?? []).map((x) => [x.campaign_id, x]));
       const byId = Object.fromEntries((people ?? []).map((p) => [p.id, p]));
       const numById = Object.fromEntries(nums.map((n) => [n.id, n]));
@@ -125,6 +128,7 @@ export default function Campaigns() {
   const list = (k) => (params.get(k) ? params.get(k).split(",").filter(Boolean) : []);
   const fAgents = params.has("agents") ? list("agents") : sessionAgent && seeAgents ? [sessionAgent] : [];
   const fGoals = list("goals");
+  const fBranches = list("branches");
   const fPeriod = params.get("period") ?? "";
   const q = params.get("q") ?? "";
   const setParam = (k, v) => {
@@ -141,8 +145,8 @@ export default function Campaigns() {
   };
   const needle = q.trim().toLowerCase();
   const filtered = useMemo(() => (rows ?? []).filter((c) =>
-    (!fAgents.length || fAgents.includes(c.agent_id)) && (!fGoals.length || fGoals.includes(c.goal)) && inPeriod(c, Number(fPeriod)) &&
-    (!needle || `${c.name} ${c.agent} ${goalLabel(c.goal)}`.toLowerCase().includes(needle))), [rows, fAgents.join(), fGoals.join(), fPeriod, needle]); // eslint-disable-line react-hooks/exhaustive-deps
+    (!fAgents.length || fAgents.includes(c.agent_id)) && (!fGoals.length || fGoals.includes(c.goal)) && (!fBranches.length || fBranches.includes(c.branch_id)) && inPeriod(c, Number(fPeriod)) &&
+    (!needle || `${c.name} ${c.agent} ${goalLabel(c.goal)}`.toLowerCase().includes(needle))), [rows, fAgents.join(), fGoals.join(), fBranches.join(), fPeriod, needle]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const groups = useMemo(() => { const g = { live: [], draft: [], finished: [] }; for (const r of filtered) g[viewOf(r.status)].push(r); return g; }, [filtered]);
   const view = VIEWS.some((v) => v[0] === params.get("view")) ? params.get("view") : rows && groups.live.length === 0 && groups.draft.length > 0 ? "draft" : "live";
@@ -157,7 +161,7 @@ export default function Campaigns() {
   // ---- headline numbers for what's filtered (all views except drafts) ----
   const sent = filtered.filter((c) => c.status !== "draft");
   const sum = (arr, k) => arr.reduce((a, c) => a + (c.s?.[k] ?? 0), 0);
-  const prev = fPeriod ? (rows ?? []).filter((c) => c.status !== "draft" && (!fAgents.length || fAgents.includes(c.agent_id)) && (!fGoals.length || fGoals.includes(c.goal)) && inPeriod(c, Number(fPeriod), 1)) : null;
+  const prev = fPeriod ? (rows ?? []).filter((c) => c.status !== "draft" && (!fAgents.length || fAgents.includes(c.agent_id)) && (!fGoals.length || fGoals.includes(c.goal)) && (!fBranches.length || fBranches.includes(c.branch_id)) && inPeriod(c, Number(fPeriod), 1)) : null;
   const attention = filtered.filter((c) => c.health.k === "bad" || c.health.k === "risk");
   const k = {
     live: groups.live.length, attention: attention.length,
@@ -201,6 +205,7 @@ export default function Campaigns() {
   const agentCount = (id) => (rows ?? []).filter((c) => c.agent_id === id).length;
   const applied = [
     ...fAgents.map((id) => ({ key: `a${id}`, label: agents.find((a) => a.id === id)?.full_name ?? "Agent", off: () => setParam("agents", fAgents.filter((x) => x !== id)) })),
+    ...fBranches.map((b) => ({ key: `b${b}`, label: branches.find((x) => x.id === b)?.name ?? "Branch", off: () => setParam("branches", fBranches.filter((x) => x !== b)) })),
     ...fGoals.map((g) => ({ key: `g${g}`, label: goalLabel(g), off: () => setParam("goals", fGoals.filter((x) => x !== g)) })),
     ...(fPeriod ? [{ key: "p", label: `Launched: ${PERIODS.find((p) => p[0] === fPeriod)?.[1]}`, off: () => setParam("period", "") }] : []),
     ...(q ? [{ key: "q", label: `“${q}”`, off: () => setParam("q", "") }] : []),
@@ -229,6 +234,13 @@ export default function Campaigns() {
               <PopItem key={a.id} on={fAgents.includes(a.id)} onClick={() => setParam("agents", fAgents.includes(a.id) ? fAgents.filter((x) => x !== a.id) : [...fAgents, a.id])} n={agentCount(a.id)}>
                 <Avatar person={a} size={26} />{a.full_name}
               </PopItem>
+            ))}
+          </Pop>
+        )}
+        {seeAgents && branches.length > 1 && (
+          <Pop label="Branch" count={fBranches.length} summary={fBranches.length === 1 ? branches.find((b) => b.id === fBranches[0])?.name : null}>
+            {branches.map((b) => (
+              <PopItem key={b.id} on={fBranches.includes(b.id)} onClick={() => setParam("branches", fBranches.includes(b.id) ? fBranches.filter((x) => x !== b.id) : [...fBranches, b.id])} n={(rows ?? []).filter((c) => c.branch_id === b.id).length}>{b.name}</PopItem>
             ))}
           </Pop>
         )}
