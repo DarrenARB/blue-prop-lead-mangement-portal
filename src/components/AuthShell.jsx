@@ -1,32 +1,37 @@
-// Split-screen frame for sign-in, first-run setup and forced password change.
-export default function AuthShell({ children }) {
+// Full-screen photo frame for sign-in, first-run setup and forced password change: Cape Town homes at blue hour,
+// a navy wash over the left where a white card holds the form, and the brand above it.
+import bgWide from "../assets/login/login-bg.webp";
+import bgJpg from "../assets/login/login-bg.jpg";
+import bgMid from "../assets/login/login-bg-1280.webp";
+import bgPhone from "../assets/login/login-bg-phone.webp";
+
+const bgVars = {
+  "--auth-bg": `image-set(url("${bgWide}") type("image/webp"), url("${bgJpg}") type("image/jpeg"))`,
+  "--auth-bg-fallback": `url("${bgJpg}")`,
+  "--auth-bg-mid": `image-set(url("${bgMid}") type("image/webp"), url("${bgJpg}") type("image/jpeg"))`,
+  "--auth-bg-phone": `url("${bgPhone}")`,
+};
+
+export default function AuthShell({ children, kicker = "Welcome back", title }) {
   return (
-    <div className="auth">
-      <section className="auth-side">
-        <div className="brand" style={{ padding: 0 }}>
-          <img className="brand-logo" src="./brand/blue-property-group-logo.png" alt="Blue Property Group" style={{ width: 150 }} />
-          <div className="brand-sub">WhatsApp Lead Portal</div>
-        </div>
-        <div style={{ position: "relative", zIndex: 1 }}>
-          <h1>WhatsApp campaigns agents can launch in <span className="hl">minutes</span>.</h1>
-          <p>Each agent sends from their own number. Replies land in one inbox, and the best leads are exported to Excel for the CRM.</p>
-        </div>
-        <p className="small" style={{ color: "#7F8BA6", position: "relative", zIndex: 1 }}>Built by Fin-Link</p>
-        <svg className="auth-art" viewBox="0 0 380 380" aria-hidden="true">
-          <defs>
-            <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#3A47A3" /><stop offset="1" stopColor="#161C4A" /></linearGradient>
-          </defs>
-          <rect x="110" y="40" width="190" height="320" rx="30" fill="url(#g1)" stroke="#4452B0" strokeWidth="2" />
-          <rect x="128" y="74" width="154" height="252" rx="12" fill="#10153A" />
-          <rect x="140" y="92" width="104" height="34" rx="12" fill="#2A3270" />
-          <rect x="166" y="138" width="104" height="44" rx="12" fill="#FC4F15" />
-          <rect x="140" y="194" width="88" height="30" rx="12" fill="#2A3270" />
-          <rect x="182" y="236" width="88" height="30" rx="12" fill="#FC4F15" />
-          <circle cx="92" cy="120" r="34" fill="#FC4F15" opacity=".25" />
-          <circle cx="320" cy="300" r="22" fill="#FC4F15" opacity=".35" />
-        </svg>
-      </section>
-      <section className="auth-form">{children}</section>
+    <div className="auth" style={bgVars}>
+      <div className="auth-bg" aria-hidden="true" />
+      <div className="auth-wash" aria-hidden="true" />
+      <div className="auth-col">
+        <header className="auth-brand">
+          <img src="./brand/blue-property-group-logo.png" alt="Blue Property Group" />
+          <span>WhatsApp Lead Portal</span>
+        </header>
+        <main className="auth-main">
+          <p className="auth-kicker">{kicker}</p>
+          <h1 className="auth-title">{title ?? <>Every lead, every reply, <span className="hl">one place</span>.</>}</h1>
+          <div className="auth-panel">{children}</div>
+        </main>
+        <footer className="auth-foot">
+          <span>Campaigns from your own WhatsApp number · replies in one inbox · hot leads ready for the CRM</span>
+          <span className="auth-by">Built by Fin-Link</span>
+        </footer>
+      </div>
     </div>
   );
 }

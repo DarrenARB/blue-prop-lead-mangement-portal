@@ -44,7 +44,7 @@ export default function ChangePassword({ forced, recovery }) {
         <button className="btn btn-primary" onClick={forceSignOut}>Back to sign in</button>
       </div>
     );
-    return forced ? <AuthShell>{box}</AuthShell> : box;
+    return forced ? <AuthShell kicker="Almost there">{box}</AuthShell> : box;
   }
 
   const form = (
@@ -65,7 +65,7 @@ export default function ChangePassword({ forced, recovery }) {
     </form>
   );
 
-  if (forced) return <AuthShell>{form}</AuthShell>;
+  if (forced) return <AuthShell kicker="Almost there" title={<>Choose a password that’s <span className="hl">yours</span>.</>}>{form}</AuthShell>;
   return (
     <>
       <div className="page-head"><div><h1>Change password</h1></div></div>

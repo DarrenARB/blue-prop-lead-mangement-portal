@@ -29,7 +29,7 @@ export default function Setup({ onDone }) {
   }
 
   return (
-    <AuthShell>
+    <AuthShell kicker="First-time setup" title={<>Let’s get your portal <span className="hl">ready</span>.</>}>
       <form className="auth-card" onSubmit={submit}>
         <div>
           <p className="eyebrow">First-time setup</p>
