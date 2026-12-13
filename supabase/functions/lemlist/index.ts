@@ -38,7 +38,7 @@ type Sender = { userId: string; name?: string; email?: string; channels?: Channe
 
 const lemlistGet = (path: string) => lemlist("GET", path);
 async function lemlist(method: string, path: string, payload?: unknown, key = LEMLIST_KEY) {
-  if (!key) throw new HttpError(500, "No lemlist API key yet. A Super Admin adds it on lemlist & numbers.");
+  if (!key) throw new HttpError(500, "No lemlist API key yet. A Super Admin adds it on lemlist integration.");
   for (let attempt = 0; attempt < 4; attempt++) {
     const r = await fetch(BASE + path, {
       method,
@@ -53,7 +53,7 @@ async function lemlist(method: string, path: string, payload?: unknown, key = LE
     const text = await r.text();
     let body: unknown = text;
     try { body = JSON.parse(text); } catch { /* keep text */ }
-    if (r.status === 401) throw new HttpError(502, "lemlist rejected the API key. Check it on lemlist & numbers.");
+    if (r.status === 401) throw new HttpError(502, "lemlist rejected the API key. Check it on lemlist integration.");
     if (!r.ok) {
       const why = typeof body === "string" ? body : (body as any)?.message ?? (body as any)?.error ?? JSON.stringify(body);
       throw new LemlistError(r.status, `lemlist said ${r.status} to ${method} ${path.split("?")[0].replace(/(cam|seq|skd|lea|usr|uwa|ctc|hoo)_[A-Za-z0-9]+/g, "$1_…")}: ${String(why).slice(0, 200)}`);
@@ -250,8 +250,8 @@ async function launch(actor: Actor, id: string) {
   if (!c.name) fail("Give the campaign a name first.");
   const isTest = testMode && (!n || n.status !== "ok");
   if (!isTest) {
-    if (!n) fail(c.number_id ? "The campaign’s chosen WhatsApp number isn’t linked to its agent any more. Link it again on lemlist & numbers." : "The agent has no WhatsApp number linked yet.");
-    if (n.status !== "ok") fail("The agent’s WhatsApp number isn’t connected properly in lemlist. Fix it on lemlist & numbers first.");
+    if (!n) fail(c.number_id ? "The campaign’s chosen WhatsApp number isn’t linked to its agent any more. Link it again on lemlist integration." : "The agent has no WhatsApp number linked yet.");
+    if (n.status !== "ok") fail("The agent’s WhatsApp number isn’t connected properly in lemlist. Fix it on lemlist integration first.");
   }
   const { data: msgs } = await db.from("campaign_messages").select("position, body, delay_days").eq("campaign_id", id).order("position");
   if ((msgs ?? []).length < 3 || msgs!.some((m: any) => !String(m.body ?? "").trim())) fail("All three messages need writing first.");
@@ -393,7 +393,7 @@ async function control(actor: Actor, what: "pause" | "resume" | "stop", id: stri
     if (c.status !== "paused" && c.status !== "blocked") fail("Only a paused campaign can be resumed.");
     if (c.is_test) fail("This is a test campaign without WhatsApp, so it can’t send. Make a normal campaign once a WhatsApp number is linked.");
     const n = await campaignNumber(c);
-    if (!n || n.status !== "ok") fail("The agent’s WhatsApp number isn’t connected in lemlist. Fix it on lemlist & numbers first.");
+    if (!n || n.status !== "ok") fail("The agent’s WhatsApp number isn’t connected in lemlist. Fix it on lemlist integration first.");
     await lemlist("POST", `/campaigns/${c.lemlist_campaign_id}/start`);
     await db.from("campaigns").update({ status: "running", paused_reason: null, launch_error: null }).eq("id", id);
     await audit(actor, "campaign", `Resumed ${name}`, { campaign_id: id });
@@ -540,7 +540,9 @@ Deno.serve(async (req) => {
       if (conn?.hook_id && LEMLIST_KEY) {
         try { const hooks: any = await lemlistGet("/hooks"); hook = (Array.isArray(hooks) ? hooks : hooks?.data ?? []).some((h: any) => h._id === conn.hook_id) ? "registered" : "missing"; } catch { /* stays unknown */ }
       }
-      return json({ ok: true, key_source: KEY_SOURCE, key_last4: KEY_SOURCE === "portal" ? conn?.key_last4 : KEY_SOURCE === "server" ? ENV_KEY.slice(-4) : null, key_set_at: conn?.key_set_at ?? null, hook, hook_registered_at: conn?.hook_registered_at ?? null });
+      const { data: lastEv } = await db.from("lemlist_events").select("received_at, type").neq("type", "inbox_fetch").order("received_at", { ascending: false }).limit(1).maybeSingle();
+      const { count: events24 } = await db.from("lemlist_events").select("id", { count: "exact", head: true }).neq("type", "inbox_fetch").gte("received_at", new Date(Date.now() - 86400000).toISOString());
+      return json({ ok: true, key_source: KEY_SOURCE, key_last4: KEY_SOURCE === "portal" ? conn?.key_last4 : KEY_SOURCE === "server" ? ENV_KEY.slice(-4) : null, key_set_at: conn?.key_set_at ?? null, hook, hook_registered_at: conn?.hook_registered_at ?? null, last_event_at: lastEv?.received_at ?? null, last_event_type: lastEv?.type ?? null, events_24h: events24 ?? 0 });
     }
 
     if (action === "register_webhook") {

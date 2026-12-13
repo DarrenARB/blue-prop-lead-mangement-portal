@@ -453,7 +453,7 @@ function Results({ rows, sel, toggle, allOn, toggleAll, showAgent }) {
   );
 }
 
-// Only agents with a WhatsApp number linked on lemlist & numbers can have campaigns: the number is what it sends from.
+// Only agents with a WhatsApp number linked on lemlist integration can have campaigns: the number is what it sends from.
 // The sending number is chosen per campaign, and only that number sends. Each option is a WhatsApp number linked to
 // an agent (the agent gets the replies). While "Test without WhatsApp" is on (Super Admins), agents without a number
 // are offered too, marked test only.
@@ -484,8 +484,8 @@ export function NoNumberNote({ isAdmin, without, self }) {
   return (
     <div className="note note-warn">
       {self
-        ? <>You don’t have a WhatsApp number linked yet, so you can’t start a campaign. Ask an admin to link your number on lemlist &amp; numbers.</>
-        : <>No agent has a WhatsApp number linked yet. {isAdmin ? <>Link one on <Link to="/lemlist">lemlist &amp; numbers</Link> first.</> : "Ask an admin to link one."}</>}
+        ? <>You don’t have a WhatsApp number linked yet, so you can’t start a campaign. Ask an admin to link your number on lemlist integration.</>
+        : <>No agent has a WhatsApp number linked yet. {isAdmin ? <>Link one on <Link to="/lemlist">lemlist integration</Link> first.</> : "Ask an admin to link one."}</>}
       {!self && without?.length > 0 && <div className="small" style={{ marginTop: 4 }}>Without a number: {without.map((x) => x.full_name).join(", ")}.</div>}
     </div>
   );

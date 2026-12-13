@@ -4,37 +4,50 @@ import { useAuth } from "../lib/auth";
 import { usePresentMode } from "../lib/present";
 import { NUMBER_STATUS, ago, fmtDateTime, fmtPhone } from "../lib/format";
 import { Badge, Empty, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
+import { Avatar } from "../components/Avatar";
 
 const SLOTS_PER_USER = 5;
 
+// ============================================================================================
+// lemlist integration (redesigned 13 Dec 2026). Two questions, in this order:
+//  1. Is the connection healthy? A left-to-right flow: API key → lemlist team → replies (webhook) → WhatsApp numbers,
+//     each step green/amber/red with its detail, and one sentence on the whole thing at the top.
+//  2. Which numbers do we have, are they working, and who sends from each? A card per number, problems first,
+//     with the agent's photo, its live campaigns and the actions to fix or assign it.
+// Then the lemlist accounts (licences) holding the numbers, recent activity, and Super-Admin tools.
+// ============================================================================================
 export default function Lemlist() {
   const { isAdmin, isFinLink, canManageNumbers, profile } = useAuth();
   const isOwnerView = !canManageNumbers;
   const [present] = usePresentMode(profile);
   const toast = useToast();
   const [data, setData] = useState(null);
+  const [info, setInfo] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState("");
   const [manage, setManage] = useState(false);
   const [editNumber, setEditNumber] = useState(null);
   const [reconnect, setReconnect] = useState(null);
+  const [filter, setFilter] = useState("all");
 
   const load = useCallback(async () => {
     try {
-      const [conn, users, numbers, agents, branches, events] = await Promise.all([
+      const [conn, users, numbers, agents, branches, events, camps] = await Promise.all([
         supabase.from("lemlist_connection").select("*").maybeSingle().then(must),
         supabase.from("lemlist_users").select("*").order("name").then(must),
         supabase.rpc("list_whatsapp_numbers").then(must),
-        supabase.from("profiles").select("id, full_name, role, status, branch_id").eq("role", "agent").eq("status", "active").order("full_name").then(must),
+        supabase.from("profiles").select("id, full_name, role, status, branch_id, avatar_url").eq("role", "agent").eq("status", "active").order("full_name").then(must),
         supabase.from("branches").select("id, name").then(must),
         supabase.from("number_events").select("*").order("at", { ascending: false }).limit(12).then(must),
+        supabase.from("campaigns").select("id, number_id, agent_id, status").in("status", ["running", "launching", "paused", "blocked"]).then((r) => r.data ?? []),
       ]);
-      setData({ conn, users, numbers, agents, branches, events });
+      setData({ conn, users, numbers, agents, branches, events, camps });
     } catch (e) { setError(e); }
+    callFn("lemlist", { action: "connection_info" }).then(setInfo).catch(() => setInfo({ key_source: "unknown", hook: "unknown" }));
   }, []);
   useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, [load]);
 
-  async function run(action, label) {
+  async function run(action) {
     setBusy(action);
     try {
       const out = await callFn("lemlist", { action });
@@ -48,176 +61,222 @@ export default function Lemlist() {
   if (error) return <ErrorNote error={error} />;
   if (!data) return <Spinner />;
 
-  const { conn, users, numbers, agents, branches, events } = data;
-  const agentName = (id) => agents.find((a) => a.id === id)?.full_name;
-  const agentBranch = (id) => branches.find((b) => b.id === agents.find((a) => a.id === id)?.branch_id)?.name;
+  const { conn, users, numbers, agents, branches, events, camps } = data;
+  const agentOf = (id) => agents.find((a) => a.id === id);
+  const branchOf = (id) => branches.find((b) => b.id === agentOf(id)?.branch_id)?.name;
   const userName = (id) => users.find((u) => u.id === id)?.name ?? id;
   const live = numbers.filter((n) => n.status !== "removed");
-  const okCount = live.filter((n) => n.status === "ok").length;
+  const removed = numbers.filter((n) => n.status === "removed");
+  const ok = live.filter((n) => n.status === "ok");
   const bad = live.filter((n) => n.status !== "ok");
   const needPhone = live.filter((n) => !n.has_phone);
+  const unassigned = live.filter((n) => !n.agent_id);
+  const campsOn = (n) => camps.filter((c) => (c.number_id ? c.number_id === n.id : c.agent_id && c.agent_id === n.agent_id)).length;
+  const lastCheck = live.map((n) => n.last_checked_at).filter(Boolean).sort().pop() ?? conn?.last_sync_at;
+
+  // ---- the four steps of the connection, each ok / warn / bad ----
+  const hasKey = info ? ["portal", "server"].includes(info.key_source) : null;
+  const steps = [
+    { key: "key", icon: "🔑", label: "API key", tone: hasKey === null ? "wait" : hasKey ? "ok" : "bad",
+      value: hasKey === null ? "Checking…" : hasKey ? `Ends …${info.key_last4 ?? "????"}` : "Not added",
+      detail: hasKey ? (info.key_set_at ? `Saved ${ago(info.key_set_at)}` : info.key_source === "server" ? "Set on the server" : "Saved") : "A Super Admin adds it below" },
+    { key: "team", icon: "🔗", label: "lemlist", tone: conn?.status === "ok" ? "ok" : conn?.status === "error" ? "bad" : "warn",
+      value: conn?.team_name ? `Team “${conn.team_name}”` : "Not checked",
+      detail: conn?.status === "error" ? (conn.last_error ?? "Can’t reach lemlist") : conn?.last_sync_at ? `Synced ${ago(conn.last_sync_at)} · every 5 min` : "Run a connection test" },
+    { key: "hook", icon: "↩", label: "Replies & updates", tone: !info ? "wait" : info.hook === "registered" ? "ok" : info.hook === "unknown" ? "warn" : "bad",
+      value: !info ? "Checking…" : info.hook === "registered" ? "Coming in" : info.hook === "missing" ? "Webhook removed" : info.hook === "not_set" ? "Not set up" : "Couldn’t check",
+      detail: info?.last_event_at ? `Last update ${ago(info.last_event_at)} · ${nf(info.events_24h)} in 24 h` : info?.hook === "registered" ? "Waiting for the first update" : "Without it replies don’t reach the Inbox" },
+    { key: "numbers", icon: "💬", label: "WhatsApp numbers", tone: !live.length ? "bad" : bad.length ? "bad" : needPhone.length || unassigned.length ? "warn" : "ok",
+      value: live.length ? `${ok.length} of ${live.length} sending` : "None yet",
+      detail: !live.length ? "Connect the lemlist account that holds them" : [bad.length && `${bad.length} need${bad.length === 1 ? "s" : ""} attention`, unassigned.length && `${unassigned.length} not assigned`, needPhone.length && `${needPhone.length} need${needPhone.length === 1 ? "s" : ""} a phone number`].filter(Boolean).join(" · ") || "All assigned and working" },
+  ];
+  const problems = steps.filter((s) => s.tone === "bad").length;
+  const warnings = steps.filter((s) => s.tone === "warn").length;
+  const overall = problems ? "bad" : warnings ? "warn" : steps.some((s) => s.tone === "wait") ? "wait" : "ok";
+  const headline = overall === "ok" ? "Everything is working" : overall === "wait" ? "Checking the connection…" : problems ? `${problems} part${problems > 1 ? "s" : ""} of the connection need${problems === 1 ? "s" : ""} attention` : "Working, with a few things to finish";
+
+  // ---- numbers, problems first ----
+  const rank = (n) => (n.status !== "ok" ? 0 : !n.has_phone ? 1 : !n.agent_id ? 2 : 3);
+  const FILTERS = [["all", "All", live.length], ["attention", "Needs attention", bad.length], ["unassigned", "Not assigned", unassigned.length], ["phone", "Needs phone number", needPhone.length]];
+  const shown = live.filter((n) => filter === "all" || (filter === "attention" ? n.status !== "ok" : filter === "unassigned" ? !n.agent_id : !n.has_phone)).sort((a, b) => rank(a) - rank(b));
 
   return (
     <>
       <div className="page-head">
         <div>
-          <p className="eyebrow">{isAdmin ? "Main Admin" : isOwnerView ? "Branch Owner" : "Support"}</p>
-          <h1>{isAdmin ? "lemlist & WhatsApp numbers" : isOwnerView ? "Your branches’ WhatsApp numbers" : "WhatsApp numbers"}</h1>
+          <p className="eyebrow">{isOwnerView ? "Branch Owner" : "Integration"}</p>
+          <h1>{isOwnerView ? "Your branches’ WhatsApp numbers" : "lemlist integration"}</h1>
           <p className="muted">{isOwnerView
-            ? "The numbers your agents send from, checked with lemlist every 5 minutes. If one drops, Fin-Link Support is alerted automatically and the agent’s campaigns can’t send until it’s fixed."
-            : "Numbers are checked with lemlist every 5 minutes. Only the lemlist users connected here are brought into the portal, and the portal only changes lemlist campaigns it created itself."}</p>
+            ? "The numbers your agents send from, checked with lemlist every 5 minutes. If one drops, Fin-Link is alerted automatically."
+            : "How the portal’s link to lemlist is doing, and every WhatsApp number with the agent who sends from it. Checked every 5 minutes."}</p>
         </div>
-        {!isOwnerView && <button className="btn" onClick={() => run("sync")} disabled={!!busy}><Icon d={ICONS.refresh} />{busy === "sync" ? "Syncing…" : "Sync now"}</button>}
+        {!isOwnerView && (
+          <div className="row">
+            {isAdmin && <button className="btn" onClick={() => run("test")} disabled={!!busy}>{busy === "test" ? "Testing…" : "Test connection"}</button>}
+            <button className="btn btn-primary" onClick={() => run("sync")} disabled={!!busy}><Icon d={ICONS.refresh} />{busy === "sync" ? "Syncing…" : "Sync now"}</button>
+          </div>
+        )}
       </div>
 
-      {!isOwnerView && needPhone.length > 0 && (
-        <div className="banner" role="alert" style={{ alignItems: "center" }}>
-          <Icon d={ICONS.alert} />
-          <div className="banner-text">
-            <strong>{needPhone.length === 1 ? "1 WhatsApp number needs its phone number" : `${needPhone.length} WhatsApp numbers need their phone numbers`}.</strong>
-            <div className="small">lemlist only shares the profile name, so enter each number once. It can’t be linked to an agent until you do. Numbers are stored encrypted.</div>
-          </div>
-          {isAdmin && <button className="btn btn-primary btn-sm" onClick={() => setEditNumber(needPhone[0])}>Add phone number</button>}
-        </div>
-      )}
-
-      {bad.length > 0 && (
-        <div className="banner" role="alert">
-          <Icon d={ICONS.alert} />
+      {/* 1 · connection health */}
+      <section className={`li-health o-${overall}`} aria-label="Connection health">
+        <div className="li-head">
+          <span className="li-big-dot" aria-hidden="true" />
           <div>
-            <strong>{bad.length} number{bad.length > 1 ? "s need" : " needs"} attention.</strong>
-            <div className="small">{bad.map((n) => `${n.has_phone ? fmtPhone(n.phone_e164) : n.profile_label || n.id}: ${NUMBER_STATUS[n.status]?.[0]}`).join(" · ")}</div>
+            <h2>{headline}</h2>
+            <p>{lastCheck ? `Last checked ${ago(lastCheck)}` : "Not checked yet"}{conn?.team_name ? ` · lemlist team “${conn.team_name}”` : ""}</p>
           </div>
         </div>
-      )}
+        <ol className="li-flow">
+          {steps.map((s, i) => (
+            <li key={s.key} className={`li-step t-${s.tone}`}>
+              {i > 0 && <span className={`li-link t-${s.tone}`} aria-hidden="true"><i /></span>}
+              <div className="li-node">
+                <span className="li-ic" aria-hidden="true">{s.icon}</span>
+                <span className="li-label">{s.label}</span>
+                <b className="li-value">{s.value}</b>
+                <span className="li-detail">{s.detail}</span>
+                <span className="li-state">{s.tone === "ok" ? "✓ Working" : s.tone === "bad" ? "! Fix this" : s.tone === "warn" ? "To finish" : "Checking"}</span>
+              </div>
+            </li>
+          ))}
+        </ol>
+        {conn?.status === "error" && conn.last_error && <p className="li-err">lemlist said: {conn.last_error}</p>}
+      </section>
 
-      <div className={`grid ${isOwnerView ? "g3" : "g4"}`} style={{ marginBottom: 18 }}>
-        {!isOwnerView && <div className="kpi">
-          <div className="kpi-label">lemlist connection</div>
-          <div className="kpi-value" style={{ fontSize: 20 }}>
-            <Badge tone={conn?.status === "ok" ? "ok" : conn?.status === "error" ? "bad" : "muted"}>{conn?.status === "ok" ? "Connected" : conn?.status === "error" ? "Error" : "Not checked"}</Badge>
-          </div>
-          <div className="kpi-sub">{conn?.team_name ? `Team “${conn.team_name}”` : "Run a connection test"}</div>
-        </div>}
-        <div className="kpi"><div className="kpi-label">Sending normally</div><div className="kpi-value">{okCount}<span className="muted" style={{ fontSize: 16, fontWeight: 400 }}> of {live.length}</span></div><div className="kpi-sub">Last check {ago(live.map((n) => n.last_checked_at).sort().pop())}</div></div>
-        <div className="kpi"><div className="kpi-label">Need attention</div><div className="kpi-value" style={{ color: bad.length ? "var(--bad)" : undefined }}>{bad.length}</div><div className="kpi-sub">Disconnected, linked elsewhere or unlicensed</div></div>
-        <div className="kpi"><div className="kpi-label">Linked to agents</div><div className="kpi-value">{live.filter((n) => n.agent_id).length}</div><div className="kpi-sub">{live.filter((n) => !n.agent_id).length} free</div></div>
-      </div>
-
-      {conn?.status === "error" && conn.last_error && <div className="note note-bad" style={{ marginBottom: 18 }}>{conn.last_error}</div>}
-
-      {isFinLink && !present && <GoLive conn={conn} users={users} live={live} onChanged={load} />}
-
-      {/* ---------- lemlist users ---------- */}
-      {!isOwnerView && <section className="card">
-        <div className="card-head">
+      {/* 2 · numbers */}
+      <section className="li-section">
+        <div className="li-sh">
           <div>
-            <h2>lemlist accounts holding the numbers</h2>
-            <p className="muted small">One card per lemlist account (licence). Each account can hold up to {SLOTS_PER_USER} WhatsApp numbers. The account holder doesn’t have to use them: which agent sends from each number is set in the numbers list below.</p>
+            <h2>WhatsApp numbers</h2>
+            <p className="muted small">{isOwnerView ? "One number per agent. Stored encrypted." : "lemlist only shares each WhatsApp profile name, so the phone number is entered once here. Numbers are stored encrypted."}</p>
           </div>
-          {isAdmin && (
-            <div className="row">
-              <button className="btn btn-sm" onClick={() => run("test")} disabled={!!busy}>{busy === "test" ? "Testing…" : "Test connection"}</button>
-              <button className="btn btn-sm" onClick={() => setManage(true)}>Connect lemlist users</button>
+          {!isOwnerView && live.length > 0 && (
+            <div className="cp-chips" role="tablist" aria-label="Show numbers">
+              {FILTERS.map(([k, l, n]) => (k === "all" || n > 0) && <button key={k} role="tab" aria-selected={filter === k} className={`cp-chip ${filter === k ? "on" : ""}`} onClick={() => setFilter(k)}>{l} <span>{n}</span></button>)}
             </div>
           )}
         </div>
-        {users.length === 0 ? (
-          <Empty title="No lemlist users connected">Connect the lemlist user that holds Blue PROP’s WhatsApp numbers.</Empty>
+        {live.length === 0 ? (
+          <div className="card"><Empty title="No WhatsApp numbers yet">{isOwnerView ? "None of your agents has a WhatsApp number linked yet." : "Connect the lemlist account that holds Blue PROP’s numbers (below), then press Sync now."}</Empty></div>
         ) : (
-          <div className="grid g3">
-            {users.map((u) => {
-              const used = live.filter((n) => n.lemlist_user_id === u.id).length;
-              const warnings = (u.diagnostics ?? []).filter((d) => d.type === "error" || d.type === "warning");
+          <div className="li-grid">
+            {shown.map((n) => {
+              const a = agentOf(n.agent_id);
+              const st = NUMBER_STATUS[n.status] ?? [n.status, "muted"];
+              const used = campsOn(n);
               return (
-                <div key={u.id} className="kpi">
-                  <div className="row spread"><strong>{u.name}</strong><span className="mono muted">{u.id}</span></div>
-                  {u.email && <div className="small muted">{u.email}</div>}
-                  <div className="kpi-value" style={{ fontSize: 22 }}>{used} of {SLOTS_PER_USER}<span className="muted" style={{ fontSize: 14, fontWeight: 400 }}> numbers on this account</span></div>
-                  <div className="bar" style={{ marginTop: 8 }}><span className="s-prog" style={{ width: `${(used / SLOTS_PER_USER) * 100}%`, opacity: 1 }} /></div>
-                  <div className="kpi-sub" style={{ marginTop: 8 }}>
-                    {SLOTS_PER_USER - used > 0 ? `${SLOTS_PER_USER - used} free slot${SLOTS_PER_USER - used > 1 ? "s" : ""}` : "Full: buy another licence for more numbers"}
-                    {warnings.length > 0 && <> · <span style={{ color: "var(--warn)" }}>{warnings.map((d) => d.code.replace(/_/g, " ")).join(", ")}</span></>}
+                <article key={n.id} className={`li-num s-${st[1]}`}>
+                  <div className="li-num-top">
+                    <span className={`cv-health h-${st[1] === "ok" ? "ok" : st[1] === "bad" ? "bad" : st[1] === "warn" ? "risk" : "draft"}`}><span className="cv-dot" aria-hidden="true" />{st[0]}</span>
+                    <span className="small muted">since {ago(n.status_changed_at)}</span>
                   </div>
-                  {used === 0 && <div className="note note-warn small" style={{ marginTop: 8 }}>lemlist shows no WhatsApp number on this user yet. Connect WhatsApp to this user inside lemlist (lemlist → this user’s channels → WhatsApp, scan with the phone). It appears here within 5 minutes, or press Sync now.</div>}
-                  <div className="kpi-sub">Synced {ago(u.synced_at)}</div>
-                </div>
+                  {n.has_phone
+                    ? <div className="li-phone">{fmtPhone(n.phone_e164)}</div>
+                    : <div className="li-phone missing">Phone number needed</div>}
+                  <div className="li-sub">WhatsApp profile “{n.profile_label || "—"}”{!isOwnerView && <> · on {userName(n.lemlist_user_id)}’s lemlist</>}</div>
+                  <div className={`li-who ${a ? "" : "none"}`}>
+                    {a ? <>
+                      <Avatar person={a} size={42} />
+                      <div><span className="small muted">Sends for</span><b>{a.full_name}</b><span className="small muted">{branchOf(a.id) ?? "No branch"}</span></div>
+                    </> : <>
+                      <span className="li-empty-av" aria-hidden="true">+</span>
+                      <div><b>Not assigned</b><span className="small muted">{n.has_phone ? "Assign an agent so they can launch campaigns" : "Add the phone number first, then assign an agent"}</span></div>
+                    </>}
+                  </div>
+                  <div className="li-num-foot">
+                    <span className="small"><b>{used}</b> live campaign{used === 1 ? "" : "s"}</span>
+                    <span className="small muted">Checked {ago(n.last_checked_at)}</span>
+                  </div>
+                  {!isOwnerView && (
+                    <div className="li-actions">
+                      {isAdmin && !n.has_phone && <button className="btn btn-sm btn-primary" onClick={() => setEditNumber(n)}>Add phone number</button>}
+                      {isAdmin && n.has_phone && <button className={`btn btn-sm ${a ? "" : "btn-primary"}`} onClick={() => setEditNumber(n)}>{a ? "Change agent or number" : "Assign an agent"}</button>}
+                      {n.status !== "ok" && <button className="btn btn-sm" onClick={() => setReconnect(n)}>Record the fix</button>}
+                    </div>
+                  )}
+                </article>
               );
             })}
           </div>
         )}
-      </section>}
-
-      {/* ---------- numbers ---------- */}
-      <section className="card">
-        <div className="card-head">
-          <div><h2>WhatsApp numbers</h2><p className="muted small">{isOwnerView ? "One number per agent. Numbers are stored encrypted." : "lemlist shows the WhatsApp profile name, not the number, so enter each phone number once. Numbers are encrypted in the database and only shown to admins, Support, the agent who sends from it and their Branch Owner."}</p></div>
-        </div>
-        {numbers.length === 0 ? (
-          <Empty title="No numbers yet">{isOwnerView ? "None of your agents has a WhatsApp number linked yet." : "Connect a lemlist user, then sync."}</Empty>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>Number</th>{!isOwnerView && <th>lemlist user</th>}<th>Agent</th><th>Status</th><th>Checked</th>{!isOwnerView && <th></th>}</tr></thead>
-              <tbody>
-                {numbers.map((n) => (
-                  <tr key={n.id} className={n.status === "removed" ? "dim" : ""}>
-                    <td>
-                      <div className="cell-title">{n.has_phone ? fmtPhone(n.phone_e164) : <Badge tone="bad">Phone number needed</Badge>}</div>
-                      <div className="cell-sub">Profile “{n.profile_label || "—"}” · <span className="mono">{n.id}</span></div>
-                    </td>
-                    {!isOwnerView && <td>{userName(n.lemlist_user_id)}</td>}
-                    <td>{agentName(n.agent_id) ? <><div>{agentName(n.agent_id)}</div>{agentBranch(n.agent_id) && <div className="cell-sub">{agentBranch(n.agent_id)}</div>}</> : <span className="muted">Not linked</span>}</td>
-                    <td><Badge tone={NUMBER_STATUS[n.status]?.[1]}>{NUMBER_STATUS[n.status]?.[0] ?? n.status}</Badge><div className="cell-sub">since {ago(n.status_changed_at)}</div></td>
-                    <td className="small muted">{ago(n.last_checked_at)}</td>
-                    {!isOwnerView && <td className="num">
-                      <div className="row" style={{ justifyContent: "flex-end" }}>
-                        {isAdmin && (n.has_phone
-                          ? <button className="btn btn-sm" onClick={() => setEditNumber(n)}>Edit</button>
-                          : <button className="btn btn-sm btn-primary" onClick={() => setEditNumber(n)}>Add phone number</button>)}
-                        <button className="btn btn-sm" onClick={() => setReconnect(n)}>Record reconnection</button>
-                      </div>
-                    </td>}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {!isOwnerView && removed.length > 0 && (
+          <details className="li-removed">
+            <summary>{removed.length} number{removed.length === 1 ? "" : "s"} removed in lemlist</summary>
+            <ul>{removed.map((n) => <li key={n.id}>{n.has_phone ? fmtPhone(n.phone_e164) : n.profile_label || n.id} <span className="muted small">· removed {ago(n.status_changed_at)}</span></li>)}</ul>
+          </details>
         )}
       </section>
 
-      {/* ---------- recent events ---------- */}
-      {!isOwnerView && <section className="card">
-        <h2 style={{ marginBottom: 10 }}>Recent number activity</h2>
-        {events.length === 0 ? <p className="muted">No status changes or reconnections yet.</p> : (
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>When</th><th>Number</th><th>What happened</th></tr></thead>
-              <tbody>
-                {events.map((e) => {
-                  const n = numbers.find((x) => x.id === e.number_id);
+      {/* 3 · accounts and activity */}
+      {!isOwnerView && (
+        <div className="li-two">
+          <section className="card">
+            <div className="li-sh">
+              <div><h2>lemlist accounts</h2><p className="muted small">Each account (licence) holds up to {SLOTS_PER_USER} WhatsApp numbers. Only accounts connected here come into the portal.</p></div>
+              {isAdmin && <button className="btn btn-sm" onClick={() => setManage(true)}>Connect accounts</button>}
+            </div>
+            {users.length === 0 ? <p className="muted">No lemlist account connected yet.</p> : (
+              <ul className="li-accts">
+                {users.map((u) => {
+                  const used = live.filter((n) => n.lemlist_user_id === u.id).length;
+                  const warn = (u.diagnostics ?? []).filter((d) => d.type === "error" || d.type === "warning");
                   return (
-                    <tr key={e.id}>
-                      <td className="small" style={{ whiteSpace: "nowrap" }}>{fmtDateTime(e.at)}</td>
-                      <td>{n?.has_phone ? fmtPhone(n.phone_e164) : n?.profile_label || e.number_id}</td>
-                      <td>{e.kind === "reconnected" ? <>Reconnection recorded: {e.note}</> : <>{NUMBER_STATUS[e.from_status]?.[0] ?? e.from_status} → <strong>{NUMBER_STATUS[e.to_status]?.[0] ?? e.to_status}</strong></>}</td>
-                    </tr>
+                    <li key={u.id}>
+                      <div className="li-acct-main"><b>{u.name}</b><span className="small muted">{u.email ?? u.id} · synced {ago(u.synced_at)}</span>
+                        {warn.length > 0 && <span className="small t-warnc">{warn.map((d) => d.code.replace(/_/g, " ")).join(", ")}</span>}
+                        {used === 0 && <span className="small t-warnc">No WhatsApp number on this account yet. Connect one in lemlist (the user’s channels → WhatsApp → scan the QR code).</span>}
+                      </div>
+                      <div className="li-slots" aria-label={`${used} of ${SLOTS_PER_USER} numbers used`}>
+                        {Array.from({ length: SLOTS_PER_USER }, (_, i) => <span key={i} className={i < used ? "on" : ""} />)}
+                        <span className="small muted">{used} of {SLOTS_PER_USER}</span>
+                      </div>
+                    </li>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>}
+              </ul>
+            )}
+          </section>
+          <section className="card">
+            <h2 style={{ marginTop: 0 }}>Recent activity</h2>
+            {events.length === 0 ? <p className="muted">Nothing has changed on the numbers yet.</p> : (
+              <ol className="li-timeline">
+                {events.map((e) => {
+                  const n = numbers.find((x) => x.id === e.number_id);
+                  const label = n?.has_phone ? `…${n.phone_last4 ?? ""}` : n?.profile_label || "A number";
+                  const tone = e.kind === "reconnected" ? "brand" : NUMBER_STATUS[e.to_status]?.[1] ?? "muted";
+                  return (
+                    <li key={e.id} className={`tl-${tone}`}>
+                      <span className="li-tdot" aria-hidden="true" />
+                      <div>
+                        <span>{e.kind === "reconnected" ? <><b>{label}</b> fixed: {e.note}</> : <><b>{label}</b> went from {NUMBER_STATUS[e.from_status]?.[0] ?? e.from_status ?? "new"} to <b>{NUMBER_STATUS[e.to_status]?.[0] ?? e.to_status}</b></>}</span>
+                        <span className="small muted">{fmtDateTime(e.at)}</span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </section>
+        </div>
+      )}
 
-      {isFinLink && !present && <SupportAlerts />}
+      {/* 4 · Super Admin tools */}
+      {isFinLink && !present && (
+        <>
+          <h2 className="li-dev">Fin-Link tools <span className="muted small">· only Super Admins see this</span></h2>
+          <GoLive conn={conn} users={users} live={live} onChanged={load} />
+          <SupportAlerts />
+        </>
+      )}
 
       {manage && <ManageUsers onClose={() => setManage(false)} onChanged={load} />}
-      {editNumber && <EditNumber number={editNumber} agents={agents} numbers={numbers} onClose={() => setEditNumber(null)} onSaved={() => { setEditNumber(null); load(); toast("Number saved"); }} />}
-      {reconnect && <Reconnect number={reconnect} onClose={() => setReconnect(null)} onSaved={() => { setReconnect(null); load(); toast("Reconnection recorded"); }} />}
+      {editNumber && <EditNumber number={editNumber} agents={agents} branches={branches} numbers={numbers} onClose={() => setEditNumber(null)} onSaved={() => { setEditNumber(null); load(); toast("Number saved"); }} />}
+      {reconnect && <Reconnect number={reconnect} onClose={() => setReconnect(null)} onSaved={() => { setReconnect(null); load(); toast("Fix recorded"); }} />}
     </>
   );
 }
+const nf = (n) => Number(n ?? 0).toLocaleString("en-ZA");
 
 const ALERT_KIND = {
   disconnected: ["Disconnected", "bad"], linked_elsewhere: ["Linked elsewhere", "bad"], licence_missing: ["Licence missing", "warn"],
@@ -432,14 +491,15 @@ function ManageUsers({ onClose, onChanged }) {
   );
 }
 
-function EditNumber({ number, agents, numbers, onClose, onSaved }) {
+function EditNumber({ number, agents, branches = [], numbers, onClose, onSaved }) {
   const saved = number.has_phone ? fmtPhone(number.phone_e164) : "";
   const [phone, setPhone] = useState(saved);
   const [agentId, setAgentId] = useState(number.agent_id ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const taken = new Set(numbers.filter((n) => n.agent_id && n.id !== number.id).map((n) => n.agent_id));
+  const holder = (id) => numbers.find((n) => n.agent_id === id && n.id !== number.id);
   const needsPhone = !number.has_phone;
+  const branch = (id) => branches.find((b) => b.id === id)?.name;
 
   async function submit(e) {
     e.preventDefault();
@@ -453,22 +513,31 @@ function EditNumber({ number, agents, numbers, onClose, onSaved }) {
     } catch (err) { setError(err); }
     finally { setBusy(false); }
   }
-
+  const picked = agents.find((a) => a.id === agentId);
+  const moving = picked && holder(picked.id);
   return (
-    <Modal title={needsPhone ? "Add phone number" : "Edit WhatsApp number"} sub={`lemlist profile “${number.profile_label || "—"}” on ${number.lemlist_user_name ?? number.lemlist_user_id}`} onClose={onClose}
+    <Modal wide title={needsPhone ? "Add phone number" : "Who sends from this number?"} sub={`WhatsApp profile “${number.profile_label || "—"}” on ${number.lemlist_user_name ?? number.lemlist_user_id}’s lemlist`} onClose={onClose}
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" form="num-form" disabled={busy}>{busy ? "Saving…" : "Save"}</button></>}>
       <form id="num-form" className="stack" onSubmit={submit}>
-        {needsPhone && <div className="note note-warn">lemlist doesn’t share the number itself. Enter the number on the phone that scanned this account’s QR code in lemlist. You only do this once.</div>}
+        {needsPhone && <div className="note note-warn">lemlist doesn’t share the number itself. Enter the number of the phone that scanned this account’s QR code in lemlist. You only do this once.</div>}
         <Field label={needsPhone ? "Phone number (required)" : "Phone number"} id="n-phone" hint="For example 082 555 0141 or +27 82 555 0141. Stored encrypted; the same number can’t be saved on two accounts.">
           <input id="n-phone" className="input" inputMode="tel" autoComplete="off" placeholder="082 555 0141" value={phone} onChange={(e) => setPhone(e.target.value)} required={needsPhone} />
         </Field>
-        <Field label="Agent" id="n-agent" hint="Agents who already have a number aren’t listed.">
-          <select id="n-agent" className="select" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-            <option value="">Not linked</option>
-            {agents.filter((a) => !taken.has(a.id)).map((a) => <option key={a.id} value={a.id}>{a.full_name}</option>)}
-          </select>
-        </Field>
-        {agents.length === 0 && <p className="note note-info">No agents yet. Invite one on Branches & people.</p>}
+        <div className="field">
+          <span className="wz-label">Agent</span>
+          <div className="li-pick" role="radiogroup" aria-label="Agent">
+            <button type="button" role="radio" aria-checked={!agentId} className={`fz-opt fz-person ${!agentId ? "on" : ""}`} onClick={() => setAgentId("")}>
+              <span className="li-empty-av" aria-hidden="true">–</span><span className="fz-pt"><b>Nobody</b><small>Not assigned</small></span>
+            </button>
+            {agents.map((a) => { const h = holder(a.id); return (
+              <button type="button" key={a.id} role="radio" aria-checked={agentId === a.id} className={`fz-opt fz-person ${agentId === a.id ? "on" : ""}`} onClick={() => setAgentId(a.id)}>
+                <Avatar person={a} size={38} /><span className="fz-pt"><b>{a.full_name}</b><small>{branch(a.branch_id) ?? "No branch"}{h ? ` · has …${h.phone_last4 ?? "?"}` : ""}</small></span>
+              </button>
+            ); })}
+          </div>
+          {moving && <p className="note note-warn small" style={{ margin: "8px 0 0" }}>{picked.full_name} already sends from the number ending {moving.phone_last4 ?? "?"}. Saving moves them to this number, and that one becomes unassigned.</p>}
+        </div>
+        {agents.length === 0 && <p className="note note-info">No agents yet. Invite one on People.</p>}
         {number.phone_set_at && <p className="hint">Phone last saved {ago(number.phone_set_at)}.</p>}
         <ErrorNote error={error} />
       </form>
@@ -488,7 +557,7 @@ function Reconnect({ number, onClose, onSaved }) {
     finally { setBusy(false); }
   }
   return (
-    <Modal title="Record reconnection" sub={number.has_phone ? fmtPhone(number.phone_e164) : number.profile_label || number.id} onClose={onClose}
+    <Modal title="Record the fix" sub={number.has_phone ? fmtPhone(number.phone_e164) : number.profile_label || number.id} onClose={onClose}
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" form="rc-form" disabled={busy}>Save</button></>}>
       <form id="rc-form" className="stack" onSubmit={submit}>
         <Field label="What did you do?" id="rc-note" hint="Saved with today’s date and time, so Admins can see it was handled.">

@@ -372,7 +372,7 @@ function StepFor({ c, ctx, frame, go, save, reload }) {
                 </button>
               ))}
             </div>
-            {opts.without.length > 0 && !opts.test && <p className="fz-sub small">Not listed (no WhatsApp number yet): {opts.without.map((x) => x.full_name).join(", ")}. Link one on <Link to="/lemlist">lemlist &amp; numbers</Link>.</p>}
+            {opts.without.length > 0 && !opts.test && <p className="fz-sub small">Not listed (no WhatsApp number yet): {opts.without.map((x) => x.full_name).join(", ")}. Link one on <Link to="/lemlist">lemlist integration</Link>.</p>}
           </Ask>
           {howItWorks}
         </>
@@ -973,7 +973,7 @@ function StepLaunch({ c, ctx, msgs, frame, go, save, reload, onLaunched }) {
       {problems.length > 0 && (
         <div className="wz-fix" role="alert">
           <b>{problems.length === 1 ? "One thing to fix before launching" : `${problems.length} things to fix before launching`}</b>
-          <ul>{problems.map((p, i) => <li key={i}>{p.label}{p.step && p.step !== 7 ? <> · <button type="button" className="link-btn" onClick={() => go(p.step)}>Fix it</button></> : p.to ? <> · <Link to={p.to}>Open lemlist &amp; numbers</Link></> : p.step ? null : <span className="muted"> · an admin links it on lemlist &amp; numbers</span>}</li>)}</ul>
+          <ul>{problems.map((p, i) => <li key={i}>{p.label}{p.step && p.step !== 7 ? <> · <button type="button" className="link-btn" onClick={() => go(p.step)}>Fix it</button></> : p.to ? <> · <Link to={p.to}>Open lemlist integration</Link></> : p.step ? null : <span className="muted"> · an admin links it on lemlist integration</span>}</li>)}</ul>
         </div>
       )}
       <Ask q="Your campaign" title="">
