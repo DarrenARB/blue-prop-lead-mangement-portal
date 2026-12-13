@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { must, supabase } from "../lib/supabase";
 import { GROUP_LABEL, PLAN_STATUS } from "../lib/format";
 import { Badge, Empty, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
-import { downloadShowcasePdf } from "../lib/showcasePdf";
+import { downloadShowcasePdf, loadShowcaseHistory } from "../lib/showcasePdf";
 
 // Showcases: each time the client is shown progress, a dated list of what was shown, an Impulsivity-branded PDF for
 // the client (Gerrit Nel) to sign, and, once signed, everything on it moves to "Signed off".
@@ -35,7 +35,7 @@ export default function Showcases({ items, extras, canEdit, onChanged }) {
   async function pdf(s) {
     if (!s.shownCodes.length) return toast("Nothing is ticked as shown yet. Run the showcase and tick each item as you show it.", "warn");
     setBusy(s.id);
-    try { await downloadShowcasePdf({ ...s, codes: s.shownCodes, planned: s.codes.filter((c) => !s.shownCodes.includes(c)) }, items, extras, { number: s.number }); }
+    try { await downloadShowcasePdf({ ...s, codes: s.shownCodes }, items, extras, { number: s.number, history: await loadShowcaseHistory(supabase) }); }
     catch (e) { toast(e.message, "bad"); } finally { setBusy(""); }
   }
   async function remove(s) {

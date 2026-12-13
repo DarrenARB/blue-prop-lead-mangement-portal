@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { must, supabase } from "../lib/supabase";
 import { Badge, Empty, ErrorNote, Icon, ICONS, Spinner, useToast } from "../components/ui";
-import { downloadShowcasePdf } from "../lib/showcasePdf";
+import { downloadShowcasePdf, loadShowcaseHistory } from "../lib/showcasePdf";
 import { SignModal } from "./Showcases";
 
 // Run a showcase live with the client (Super Admins): items grouped by where in the portal you show them, an
@@ -98,7 +98,7 @@ export default function ShowcaseRun() {
     setBusy("pdf");
     try {
       const shownCodes = rows.filter((r) => r.shown).map((r) => r.code);
-      await downloadShowcasePdf({ ...s, codes: shownCodes, planned: rows.filter((r) => !r.shown).map((r) => r.code) }, plan.filter((p) => p.scope !== "extra"), plan.filter((p) => p.scope === "extra"), { number: s.number });
+      await downloadShowcasePdf({ ...s, codes: shownCodes }, plan.filter((p) => p.scope !== "extra"), plan.filter((p) => p.scope === "extra"), { number: s.number, history: await loadShowcaseHistory(supabase) });
     } catch (e) { toast(e.message, "bad"); } finally { setBusy(""); }
   }
 
@@ -128,7 +128,7 @@ export default function ShowcaseRun() {
         <div className="sr-ring" style={{ "--p": `${pct * 3.6}deg` }}><span><b>{shown}</b><small>of {rows.length}</small></span></div>
         <div>
           <h2>{shown === rows.length && rows.length ? "Everything has been shown" : shown ? `${shown} shown, ${rows.length - shown} to go` : "Tick each item as you show it"}</h2>
-          <p className="muted small">Ticks save straight away. Only ticked items go on the sign-off PDF; anything not shown stays on the job card for next time.</p>
+          <p className="muted small">Ticks save straight away. The sign-off PDF is the whole job card: what was signed off before, what you ticked today, and what’s still to come.</p>
         </div>
       </section>
 
