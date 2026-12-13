@@ -55,6 +55,7 @@ export default function Layout() {
   const [dncCheck, setDncCheck] = useState(0); // AI Do Not Contact entries waiting for this person's check
   const [hotNew, setHotNew] = useState(0);     // hot leads not yet exported to the CRM
   const [blocked, setBlocked] = useState(0);   // campaigns that can't send (e.g. number disconnected)
+  const [showcaseLeft, setShowcaseLeft] = useState(0); // items not yet ticked on the next unsigned showcase (Super Admins)
   useEffect(() => {
     let alive = true;
     const refresh = () => {
@@ -64,6 +65,7 @@ export default function Layout() {
       if (isAdmin || profile.role === "owner") supabase.rpc("shotgun_waiting_count").then(({ data }) => alive && setShotgun(data ?? 0));
       supabase.rpc("dnc_review_count").then(({ data }) => alive && setDncCheck(data ?? 0));
       supabase.from("hot_leads").select("id", { count: "exact", head: true }).eq("active", true).is("exported_at", null).then(({ count }) => alive && setHotNew(count ?? 0));
+      if (isFinLink) supabase.from("showcases").select("id, showcase_items(shown)").eq("status", "draft").gte("held_on", today).order("held_on").limit(1).then(({ data }) => alive && setShowcaseLeft((data?.[0]?.showcase_items ?? []).filter((x) => !x.shown).length));
       supabase.from("campaigns").select("id", { count: "exact", head: true }).eq("status", "blocked").then(({ count }) => alive && setBlocked(count ?? 0));
       if (profile.role !== "owner") supabase.from("key_dates").select("id", { count: "exact", head: true }).is("done_at", null).eq("yearly", false).eq("agent_id", profile.id).lte("due_on", today).then(({ count }) => alive && setDue(count ?? 0));
     };
@@ -71,10 +73,14 @@ export default function Layout() {
     const t = setInterval(refresh, 30000); // new replies show up without reloading
     window.addEventListener("bp:counts-changed", refresh); // e.g. a conversation was just read
     return () => { alive = false; clearInterval(t); window.removeEventListener("bp:counts-changed", refresh); };
-  }, [loc.pathname, profile.id, profile.role, isAdmin]);
+  }, [loc.pathname, profile.id, profile.role, isAdmin, isFinLink]);
 
   const sections = [
-    { key: "main", items: [{ to: "/", label: "Home", icon: ICONS.home, show: true }] },
+    { key: "main", items: [
+      { to: "/", label: "Home", icon: ICONS.home, show: true },
+      // Super Admins run client showcases from here (also in present mode)
+      { to: "/showcase", label: "Showcase", icon: ICONS.present, show: isFinLink, badge: showcaseLeft ? { n: showcaseLeft, tone: "brand", label: `${showcaseLeft} item${showcaseLeft > 1 ? "s" : ""} still to show` } : null },
+    ] },
     { key: "work", title: "Work", items: [
       { to: "/campaigns", label: "Campaigns", icon: ICONS.send, show: true, badge: blocked ? { n: blocked, tone: "bad", label: `${blocked} campaign${blocked > 1 ? "s" : ""} can’t send` } : null },
       { to: "/inbox", label: "Inbox", icon: ICONS.inbox, show: true, badge: unread ? { n: unread > 99 ? "99+" : unread, tone: "unread", label: `${unread} unread conversation${unread > 1 ? "s" : ""}` } : null },

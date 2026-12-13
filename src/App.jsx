@@ -12,6 +12,7 @@ import Team from "./pages/Team";
 import Branches from "./pages/Branches";
 import Lemlist from "./pages/Lemlist";
 import Plan from "./pages/Plan";
+import ShowcaseRun from "./pages/ShowcaseRun";
 import Audit from "./pages/Audit";
 import Campaigns from "./pages/Campaigns";
 import CampaignWizard from "./pages/CampaignWizard";
@@ -23,7 +24,7 @@ import Shotgun from "./pages/Shotgun";
 import Rules from "./pages/Rules";
 
 export default function App() {
-  const { session, profile, profileError, loading, isAdmin, canSeeNumbers, signOut, recovery } = useAuth();
+  const { session, profile, profileError, loading, isAdmin, isFinLink, canSeeNumbers, signOut, recovery } = useAuth();
   const [setUp, setSetUp] = useState(null);
 
   useEffect(() => {
@@ -65,6 +66,8 @@ export default function App() {
         <Route path="team" element={isAdmin ? <Team /> : <Navigate to="/" />} />
         <Route path="lemlist" element={canSeeNumbers ? <Lemlist /> : <Navigate to="/" />} />
         <Route path="plan" element={isAdmin ? <Plan /> : <Navigate to="/" />} />
+        <Route path="showcase" element={isFinLink ? <ShowcaseRun /> : <Navigate to="/" />} />
+        <Route path="showcase/:id" element={isFinLink ? <ShowcaseRun /> : <Navigate to="/" />} />
         <Route path="job-card" element={<Navigate to="/plan" replace />} />
         <Route path="audit" element={isAdmin ? <Audit /> : <Navigate to="/" />} />
         <Route path="password" element={<ChangePassword />} />

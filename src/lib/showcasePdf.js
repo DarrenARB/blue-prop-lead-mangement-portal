@@ -141,6 +141,15 @@ export async function downloadShowcasePdf(showcase, items, extras, { number = 1,
     y = doc.lastAutoTable.finalY + 22;
   }
 
+  const notShown = (showcase.planned ?? []).map((c) => [...items, ...extras].find((i) => i.code === c)).filter(Boolean);
+  if (notShown.length) {
+    if (y > H - 90) { doc.addPage(); y = 64; }
+    doc.setTextColor(...MUTED); doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.text("Planned but not shown today (not part of this sign-off)", M, y);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
+    const lines = doc.splitTextToSize(notShown.map((i) => `${i.code} ${i.title}`).join("  ·  "), W - 2 * M);
+    doc.text(lines, M, y + 13); y += 13 + lines.length * 11 + 10;
+  }
+
   // ---------- the full job card ----------
   doc.addPage(); y = 64;
   section(2, "The full job card", "Every agreed item and where it stands today. Items shown at this showcase are marked “Shown today”.");

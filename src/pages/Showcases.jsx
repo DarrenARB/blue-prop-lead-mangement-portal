@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { must, supabase } from "../lib/supabase";
 import { GROUP_LABEL, PLAN_STATUS } from "../lib/format";
 import { Badge, Empty, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
@@ -26,14 +27,15 @@ export default function Showcases({ items, extras, canEdit, onChanged }) {
         supabase.from("showcases").select("*").order("held_on").order("created_at").then(must),
         supabase.from("showcase_items").select("*").then(must),
       ]);
-      setList((sc ?? []).map((s, i) => ({ ...s, number: i + 1, codes: (si ?? []).filter((x) => x.showcase_id === s.id).map((x) => x.code) })));
+      setList((sc ?? []).map((s, i) => { const mine = (si ?? []).filter((x) => x.showcase_id === s.id); return { ...s, number: i + 1, codes: mine.map((x) => x.code), shownCodes: mine.filter((x) => x.shown).map((x) => x.code) }; }));
     } catch (e) { setError(e); }
   }, []);
   useEffect(() => { load(); }, [load]);
 
   async function pdf(s) {
+    if (!s.shownCodes.length) return toast("Nothing is ticked as shown yet. Run the showcase and tick each item as you show it.", "warn");
     setBusy(s.id);
-    try { await downloadShowcasePdf(s, items, extras, { number: s.number }); }
+    try { await downloadShowcasePdf({ ...s, codes: s.shownCodes, planned: s.codes.filter((c) => !s.shownCodes.includes(c)) }, items, extras, { number: s.number }); }
     catch (e) { toast(e.message, "bad"); } finally { setBusy(""); }
   }
   async function remove(s) {
@@ -78,10 +80,12 @@ export default function Showcases({ items, extras, canEdit, onChanged }) {
                     {agreed.length > 14 && <span>+{agreed.length - 14}</span>}
                     {ex.length > 0 && <span className="ex">+ {ex.length} extra{ex.length === 1 ? "" : "s"}</span>}
                   </div>
-                  <p className="small" style={{ margin: 0 }}><b>{agreed.length}</b> agreed item{agreed.length === 1 ? "" : "s"}{ex.length ? <> and <b>{ex.length}</b> extra{ex.length === 1 ? "" : "s"}</> : null} shown</p>
+                  <p className="small" style={{ margin: 0 }}><b>{s.shownCodes.length}</b> of {s.codes.length} ticked as shown · {agreed.length} agreed item{agreed.length === 1 ? "" : "s"}{ex.length ? ` and ${ex.length} extra${ex.length === 1 ? "" : "s"}` : ""} planned</p>
+                  <span className="sc-meter"><span style={{ width: `${s.codes.length ? (s.shownCodes.length / s.codes.length) * 100 : 0}%` }} /></span>
                 </div>
                 <div className="sc-actions">
-                  <button className="btn btn-primary" onClick={() => pdf(s)} disabled={busy === s.id}><Icon d={ICONS.download} />{busy === s.id ? "Making PDF…" : "Sign-off PDF"}</button>
+                  {canEdit && <Link className="btn btn-primary" to={`/showcase/${s.id}`}>{s.status === "signed" ? "Open" : s.shownCodes.length ? "Carry on showing" : "Run the showcase"}</Link>}
+                  <button className="btn" onClick={() => pdf(s)} disabled={busy === s.id}><Icon d={ICONS.download} />{busy === s.id ? "Making PDF…" : "Sign-off PDF"}</button>
                   {canEdit && s.status !== "signed" && <button className="btn" onClick={() => setSign(s)}>Record signature</button>}
                   {canEdit && s.status !== "signed" && <button className="btn btn-sm btn-link" onClick={() => setEdit(s)}>Edit</button>}
                   {canEdit && s.status !== "signed" && <button className="btn btn-sm btn-link" onClick={() => remove(s)}>Delete</button>}
@@ -125,8 +129,12 @@ function ShowcaseModal({ showcase, items, extras, others, onClose, onSaved }) {
       const row = { ...f, summary: f.summary.trim() || null, title: f.title.trim() || "Progress showcase" };
       const id = isNew ? (await supabase.from("showcases").insert(row).select("id").single().then(must)).id
         : (await supabase.from("showcases").update({ ...row, updated_at: new Date().toISOString() }).eq("id", showcase.id).then(must), showcase.id);
-      await supabase.from("showcase_items").delete().eq("showcase_id", id).then(must);
-      await supabase.from("showcase_items").insert([...picked].map((code) => ({ showcase_id: id, code }))).then(must);
+      // keep the ticks of items that stay; add new ones unticked; drop the ones taken off
+      const keep = (showcase.codes ?? []).filter((c) => picked.has(c));
+      const gone = (showcase.codes ?? []).filter((c) => !picked.has(c));
+      if (gone.length) await supabase.from("showcase_items").delete().eq("showcase_id", id).in("code", gone).then(must);
+      const add = [...picked].filter((c) => !keep.includes(c));
+      if (add.length) await supabase.from("showcase_items").insert(add.map((code) => ({ showcase_id: id, code }))).then(must);
       onSaved();
     } catch (e) { setError(e); setBusy(false); }
   }
@@ -165,7 +173,7 @@ function ShowcaseModal({ showcase, items, extras, others, onClose, onSaved }) {
   );
 }
 
-function SignModal({ showcase, onClose, onSaved }) {
+export function SignModal({ showcase, onClose, onSaved }) {
   const [by, setBy] = useState(showcase.client_name);
   const [on, setOn] = useState(showcase.held_on);
   const [busy, setBusy] = useState(false);
