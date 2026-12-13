@@ -3,11 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import { shownInPresent, useDeliveredCodes, usePresentMode } from "../lib/present";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
-import { ROLE_LABEL, initials } from "../lib/format";
+import { ROLE_LABEL } from "../lib/format";
+import { Avatar, AvatarEditor } from "./Avatar";
 import { Icon, ICONS } from "./ui";
 
 export default function Layout() {
-  const { profile, isAdmin, isFinLink, canSeeNumbers, signOut } = useAuth();
+  const { profile, isAdmin, isFinLink, canSeeNumbers, signOut, refreshProfile } = useAuth();
+  const [editPic, setEditPic] = useState(false);
   const [present, setPresent, canPresent] = usePresentMode(profile);
   const delivered = useDeliveredCodes(present);
   const [open, setOpen] = useState(false);
@@ -165,7 +167,7 @@ export default function Layout() {
             </button>
           )}
           <div className="me">
-            <div className="avatar" aria-hidden="true">{initials(profile.full_name)}</div>
+            <button type="button" className="me-pic" onClick={() => setEditPic(true)} title={profile.avatar_url ? "Change your profile picture" : "Add a profile picture"} aria-label="Your profile picture"><Avatar person={profile} size={38} /><span className="me-pic-cam" aria-hidden="true">✎</span></button>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="me-name">{profile.full_name}</div>
               <div className="me-role">{ROLE_LABEL[profile.role]}{isFinLink ? " · Fin-Link" : ""}</div>
@@ -175,6 +177,7 @@ export default function Layout() {
           </div>
         </div>
       </aside>
+      {editPic && <AvatarEditor person={{ ...profile, self: true }} onClose={() => setEditPic(false)} onSaved={() => refreshProfile()} />}
       {open && <div className="modal-back" style={{ zIndex: 35, background: "rgba(12,15,36,.35)" }} onClick={() => setOpen(false)} />}
       <main className="main">
         <Outlet />

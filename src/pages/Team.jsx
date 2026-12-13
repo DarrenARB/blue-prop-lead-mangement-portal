@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { callFn, must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
 import { NUMBER_STATUS, ROLE_LABEL, ago, fmtPhone } from "../lib/format";
+import { Avatar, AvatarEditor } from "../components/Avatar";
 import { Badge, CopyButton, Empty, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
 
 const ROLE_HELP = {
@@ -12,8 +13,9 @@ const ROLE_HELP = {
 };
 
 export default function Team() {
-  const { profile: me } = useAuth();
+  const { profile: me, refreshProfile } = useAuth();
   const toast = useToast();
+  const [picFor, setPicFor] = useState(null);
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [personModal, setPersonModal] = useState(null); // {mode:'invite'|'edit', person?}
@@ -105,7 +107,7 @@ export default function Team() {
                 const locked = p.is_fin_link && !me.is_fin_link;
                 return (
                   <tr key={p.id} className={p.status !== "active" ? "dim" : ""}>
-                    <td><div className="cell-title">{p.full_name}{p.id === me.id && <span className="muted"> (you)</span>}</div><div className="cell-sub">{p.email}</div></td>
+                    <td><div className="person-cell"><button type="button" className="me-pic" onClick={() => !locked && setPicFor(p)} disabled={locked} title={locked ? undefined : p.avatar_url ? "Change picture" : "Add a picture"} aria-label={`${p.full_name}’s profile picture`}><Avatar person={p} size={40} />{!locked && <span className="me-pic-cam" aria-hidden="true">✎</span>}</button><div><div className="cell-title">{p.full_name}{p.id === me.id && <span className="muted"> (you)</span>}</div><div className="cell-sub">{p.email}</div></div></div></td>
                     <td>{ROLE_LABEL[p.role]}{p.is_fin_link && <div className="cell-sub">Fin-Link</div>}</td>
                     <td>{p.role === "agent" ? (branchName[p.branch_id] ?? "—") : p.role === "owner" ? ownedBranches.join(", ") || "—" : <span className="muted">All</span>}</td>
                     <td>
@@ -133,6 +135,7 @@ export default function Team() {
         </div>
       </section>
 
+      {picFor && <AvatarEditor person={{ ...picFor, self: picFor.id === me.id }} onClose={() => setPicFor(null)} onSaved={() => { load(); if (picFor.id === me.id) refreshProfile(); }} />}
       {personModal && (
         <PersonModal
           mode={personModal.mode}

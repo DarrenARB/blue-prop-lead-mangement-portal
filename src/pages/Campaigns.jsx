@@ -4,6 +4,7 @@ import { must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
 import { NUMBER_STATUS, ago, contactAddress } from "../lib/format";
 import { Badge, Empty, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
+import { Avatar } from "../components/Avatar";
 import AgentFilter, { useAgentFilter } from "../components/AgentFilter";
 
 export const CAMPAIGN_STATUS = {
@@ -30,7 +31,7 @@ const EMPTY = {
   draft: ["No drafts", "A campaign takes about five minutes: name it, upload your leads, let AI draft the three messages, pick when they send."],
   finished: ["Nothing finished yet", "Campaigns move here once they end or are stopped."],
 };
-const STEP_NAMES = ["Basics", "Leads", "Messages", "Schedule", "Review"];
+const STEP_NAMES = ["Who it’s for", "Goal", "Audience", "Leads", "Messages", "Timing", "Launch"];
 export const goalLabel = (g) => GOALS.find((x) => x[0] === g)?.[1] ?? "—";
 
 export default function Campaigns() {
@@ -38,7 +39,6 @@ export default function Campaigns() {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState(null);
   const [params, setParams] = useSearchParams();
-  const [creating, setCreating] = useState(false);
   const [dup, setDup] = useState(null);
   const [sel, setSel] = useState(() => new Set()); // ticked campaigns; actions only appear once something is ticked
   const [busy, setBusy] = useState("");
@@ -53,12 +53,12 @@ export default function Campaigns() {
         const [camps, leads, people] = await Promise.all([
           supabase.from("campaigns").select("id, name, goal, status, wizard_step, agent_id, number_id, branch_id, updated_at, launched_at, brief, schedule, is_demo").order("updated_at", { ascending: false }).then(must),
           supabase.from("leads").select("campaign_id").then(must),
-          supabase.from("profiles").select("id, full_name").then(must),
+          supabase.from("profiles").select("id, full_name, avatar_url").then(must),
         ]);
         const counts = {};
         for (const l of leads ?? []) counts[l.campaign_id] = (counts[l.campaign_id] ?? 0) + 1;
-        const names = Object.fromEntries((people ?? []).map((p) => [p.id, p.full_name]));
-        setRows((camps ?? []).map((c) => ({ ...c, leads: counts[c.id] ?? 0, agent: names[c.agent_id] ?? "—" })));
+        const byId = Object.fromEntries((people ?? []).map((p) => [p.id, p]));
+        setRows((camps ?? []).map((c) => ({ ...c, leads: counts[c.id] ?? 0, agent: byId[c.agent_id]?.full_name ?? "—", person: byId[c.agent_id] })));
       } catch (e) { setError(e); }
     })();
   }, []);
@@ -82,7 +82,7 @@ export default function Campaigns() {
 
   async function reload() {
     const camps = await supabase.from("campaigns").select("id, name, goal, status, wizard_step, agent_id, number_id, branch_id, updated_at, launched_at, brief, schedule, is_demo").order("updated_at", { ascending: false }).then(must);
-    setRows((prev) => (camps ?? []).map((c) => ({ ...c, leads: prev?.find((p) => p.id === c.id)?.leads ?? 0, agent: prev?.find((p) => p.agent_id === c.agent_id)?.agent ?? "—" })));
+    setRows((prev) => (camps ?? []).map((c) => ({ ...c, leads: prev?.find((p) => p.id === c.id)?.leads ?? 0, agent: prev?.find((p) => p.agent_id === c.agent_id)?.agent ?? "—", person: prev?.find((p) => p.agent_id === c.agent_id)?.person })));
   }
   async function duplicateMany() {
     if (picked.length === 1) return setDup(picked[0]);
@@ -121,7 +121,7 @@ export default function Campaigns() {
           <h1>Campaigns</h1>
           <p className="muted">Three WhatsApp messages sent from the agent’s own number. Old lemlist campaigns aren’t shown; only campaigns created here.</p>
         </div>
-        {canCreate && <button className="btn btn-primary" onClick={() => setCreating(true)}><Icon d={ICONS.plus} />New campaign</button>}
+        {canCreate && <button className="btn btn-primary" onClick={() => nav("/campaigns/new")}><Icon d={ICONS.plus} />New campaign</button>}
       </div>
 
       <div className="list-tools"><span /><AgentFilter value={agentF} onChange={setAgentF} /></div>
@@ -145,24 +145,24 @@ export default function Campaigns() {
 
       <ErrorNote error={error} />
       {!rows && !error ? <Spinner /> : rows && shown.length === 0 ? (
-        <div className="card"><Empty title={EMPTY[view][0]} action={canCreate && view === "draft" ? <button className="btn btn-primary" onClick={() => setCreating(true)}>Start a campaign</button> : null}>
+        <div className="card"><Empty title={EMPTY[view][0]} action={canCreate && view === "draft" ? <button className="btn btn-primary" onClick={() => nav("/campaigns/new")}>Start a campaign</button> : null}>
           {EMPTY[view][1]}
         </Empty></div>
       ) : rows && view === "draft" ? (
         <div className="draft-list">
           <label className="row small muted" style={{ gap: 8, paddingLeft: 4 }}><input type="checkbox" className="pick" checked={allOn} onChange={toggleAll} /> Select all drafts</label>
           {shown.map((c) => {
-            const step = Math.min(Math.max(c.wizard_step ?? 1, 1), 5);
+            const step = Math.min(Math.max(c.wizard_step ?? 1, 1), 7);
             return (
               <div key={c.id} className={`draft-card ${sel.has(c.id) ? "is-picked" : ""}`}>
                 <input type="checkbox" className="pick" checked={sel.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Select ${c.name}`} />
                 <div className="draft-main">
                   <Link to={`/campaigns/${c.id}`} className="cell-title">{c.name}</Link>
                   <div className="cell-sub">{goalLabel(c.goal)}{profile.role !== "agent" ? ` · ${c.agent}` : ""} · {c.leads.toLocaleString("en-ZA")} lead{c.leads === 1 ? "" : "s"}</div>
-                  <div className="draft-progress" aria-label={`Step ${step} of 5: ${STEP_NAMES[step - 1]}`}>
+                  <div className="draft-progress" aria-label={`Step ${step} of 7: ${STEP_NAMES[step - 1]}`}>
                     {STEP_NAMES.map((nm, i) => <span key={nm} className={i < step ? "on" : ""} title={nm} />)}
                   </div>
-                  <div className="small muted">Step {step} of 5 · {STEP_NAMES[step - 1]} · saved {ago(c.updated_at)}</div>
+                  <div className="small muted">Step {step} of 7 · {STEP_NAMES[step - 1]} · saved {ago(c.updated_at)}</div>
                 </div>
                 <Link to={`/campaigns/${c.id}`} className="btn btn-primary btn-sm">Continue editing</Link>
               </div>
@@ -178,7 +178,7 @@ export default function Campaigns() {
                 <tr key={c.id} className={sel.has(c.id) ? "is-picked" : ""}>
                   <td className="pick-col"><input type="checkbox" className="pick" checked={sel.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Select ${c.name}`} /></td>
                   <td><Link to={`/campaigns/${c.id}`} className="cell-title">{c.name}</Link><div className="cell-sub">{goalLabel(c.goal)}</div></td>
-                  {profile.role !== "agent" && <td>{c.agent}</td>}
+                  {profile.role !== "agent" && <td><span className="fz-inline-person"><Avatar person={c.person ?? { full_name: c.agent }} size={26} />{c.agent}</span></td>}
                   <td><Badge tone={CAMPAIGN_STATUS[c.status]?.[1]}>{CAMPAIGN_STATUS[c.status]?.[0] ?? c.status}</Badge></td>
                   <td className="num">{c.leads.toLocaleString("en-ZA")}</td>
                   <td className="small">{ago(view === "live" ? c.launched_at ?? c.updated_at : c.updated_at)}</td>
@@ -188,7 +188,6 @@ export default function Campaigns() {
           </table>
         </div>
       )}
-      {creating && <NewCampaign onClose={() => setCreating(false)} />}
       {dup && <DuplicateCampaign campaign={dup} onClose={() => setDup(null)} />}
     </>
   );
@@ -198,28 +197,30 @@ export default function Campaigns() {
 // The sending number is chosen per campaign, and only that number sends. Each option is a WhatsApp number linked to
 // an agent (the agent gets the replies). While "Test without WhatsApp" is on (Super Admins), agents without a number
 // are offered too, marked test only.
-async function agentsWithNumbers(isSuperAdmin) {
-  const [a, nums, st] = await Promise.all([
-    supabase.from("profiles").select("id, full_name, branch_id").eq("role", "agent").eq("status", "active").order("full_name").then(must),
+export async function agentsWithNumbers(isSuperAdmin) {
+  const [a, nums, st, br] = await Promise.all([
+    supabase.from("profiles").select("id, full_name, branch_id, avatar_url").eq("role", "agent").eq("status", "active").order("full_name").then(must),
     supabase.rpc("list_whatsapp_numbers").then(must),
     supabase.from("settings").select("test_without_whatsapp").eq("id", 1).single().then(must),
+    supabase.from("branches").select("id, name").then((r) => r.data ?? []),
   ]);
+  const branch = Object.fromEntries(br.map((b) => [b.id, b.name]));
   const live = (nums ?? []).filter((n) => n.agent_id && n.status !== "removed");
   const agentsById = Object.fromEntries((a ?? []).map((x) => [x.id, x]));
   const test = !!st?.test_without_whatsapp && isSuperAdmin;
   const options = live.filter((n) => agentsById[n.agent_id]).map((n) => ({
-    key: n.id, number_id: n.id, agent_id: n.agent_id, agent: agentsById[n.agent_id].full_name, last4: n.phone_last4, status: n.status,
+    key: n.id, number_id: n.id, agent_id: n.agent_id, agent: agentsById[n.agent_id].full_name, person: agentsById[n.agent_id], branch: branch[agentsById[n.agent_id].branch_id], last4: n.phone_last4, status: n.status,
     label: `${n.phone_last4 ? `Number ending ${n.phone_last4}` : n.profile_label || n.id} · ${agentsById[n.agent_id].full_name}${n.status === "ok" ? "" : ` (${NUMBER_STATUS[n.status]?.[0] ?? n.status})`}`,
   })).sort((x, y) => x.label.localeCompare(y.label));
   const without = (a ?? []).filter((x) => !live.some((n) => n.agent_id === x.id));
-  if (test) options.push(...without.map((x) => ({ key: `agent:${x.id}`, number_id: null, agent_id: x.id, agent: x.full_name, label: `${x.full_name} · no number (test only)` })));
+  if (test) options.push(...without.map((x) => ({ key: `agent:${x.id}`, number_id: null, agent_id: x.id, agent: x.full_name, person: x, branch: branch[x.branch_id], label: `${x.full_name} · no number (test only)` })));
   return { options, without, test };
 }
-async function myNumber(id) {
+export async function myNumber(id) {
   const nums = await supabase.rpc("list_whatsapp_numbers").then(must);
   return (nums ?? []).find((n) => n.agent_id === id && n.status !== "removed") ?? null;
 }
-function NoNumberNote({ isAdmin, without, self }) {
+export function NoNumberNote({ isAdmin, without, self }) {
   return (
     <div className="note note-warn">
       {self
@@ -230,98 +231,10 @@ function NoNumberNote({ isAdmin, without, self }) {
   );
 }
 
-// New campaign: three taps and you're into the wizard. Goal first (cards), then the sending number (cards with
-// its health), and a name we suggest from the goal and month that updates until you type your own.
-// Creating it counts as finishing Basics, so the wizard opens on Leads. (uxpeak: smart defaults, tap don't type,
-// buttons that name the outcome, endowed progress)
-const GOAL_ICON = { valuation: "🏡", listings: "📍", buyers: "🤝", rental: "🔑", other: "✎" };
+// New campaign opens the full-screen guided setup at /campaigns/new (CampaignWizard.jsx).
+export const GOAL_ICON = { valuation: "🏡", listings: "📍", buyers: "🤝", rental: "🔑", other: "✎" };
 const monthName = () => new Date().toLocaleDateString("en-ZA", { month: "long", timeZone: "Africa/Johannesburg" });
-const suggestName = (goal) => `${GOALS.find((g) => g[0] === goal)?.[1] ?? "Campaign"} – ${monthName()}`;
-
-function NewCampaign({ onClose }) {
-  const { profile, isAdmin, isFinLink } = useAuth();
-  const nav = useNavigate();
-  const [opts, setOpts] = useState(null); // admins: { options, without, test }; agents: { mine }
-  const [f, setF] = useState({ name: suggestName("valuation"), goal: "valuation", key: "", custom: false });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-  const [tried, setTried] = useState(false);
-
-  useEffect(() => {
-    (isAdmin ? agentsWithNumbers(isFinLink) : myNumber(profile.id).then((n) => ({ mine: n })))
-      .then((r) => { setOpts(r); if (isAdmin && r.options.length === 1) setF((x) => ({ ...x, key: r.options[0].key })); })
-      .catch(setError);
-  }, [isAdmin, isFinLink, profile.id]);
-
-  const canCreate = opts && (isAdmin ? opts.options.length > 0 : !!opts.mine);
-  const pick = isAdmin ? opts?.options.find((o) => o.key === f.key) : opts?.mine ? { number_id: opts.mine.id, agent_id: profile.id } : null;
-  function chooseGoal(goal) { setF((x) => ({ ...x, goal, name: x.custom ? x.name : suggestName(goal) })); }
-  async function submit(e) {
-    e.preventDefault();
-    setTried(true);
-    if (!f.name.trim() || !pick) return;
-    setBusy(true); setError(null);
-    try {
-      const c = await supabase.from("campaigns").insert({ name: f.name.trim(), goal: f.goal, agent_id: pick.agent_id, number_id: pick.number_id, wizard_step: 2, brief: { goal: f.goal, tone: "friendly" } }).select("id").single().then(must);
-      await supabase.from("campaign_messages").insert([1, 2, 3].map((p) => ({ campaign_id: c.id, position: p, delay_days: p === 1 ? 0 : p === 2 ? 2 : 4 })));
-      nav(`/campaigns/${c.id}`);
-    } catch (err) { setError(err); setBusy(false); }
-  }
-
-  return (
-    <Modal wide title="Start a new campaign" sub="Three quick choices. Everything can be changed in the next steps." onClose={onClose}
-      footer={<>
-        <span className="nc-next small muted">Next: upload your leads</span>
-        <button type="button" className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-primary" form="new-camp" disabled={busy || !canCreate}>{busy ? "Creating…" : "Create and add leads →"}</button>
-      </>}>
-      <form id="new-camp" className="nc" onSubmit={submit} noValidate>
-        <ErrorNote error={error} />
-        {!opts ? <Spinner /> : !canCreate ? <NoNumberNote isAdmin={isAdmin} without={opts.without} self={!isAdmin} /> : (
-          <>
-            <div className="field">
-              <span className="wz-label" id="nc-goal"><span className="nc-n">1</span>What’s it for?</span>
-              <div className="wz-opts g3 nc-goals" role="radiogroup" aria-labelledby="nc-goal">
-                {GOALS.map(([k, l, d]) => (
-                  <button type="button" key={k} role="radio" aria-checked={f.goal === k} className={`wz-opt ${f.goal === k ? "on" : ""}`} onClick={() => chooseGoal(k)}>
-                    <span className="wz-ic" aria-hidden="true">{GOAL_ICON[k] ?? "•"}</span><b>{l}</b><small>{d}</small>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="field">
-              <span className="wz-label" id="nc-num"><span className="nc-n">2</span>Which number sends it?</span>
-              {isAdmin ? (
-                opts.options.length > 6 ? (
-                  <select className="select" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} aria-labelledby="nc-num">
-                    <option value="">Choose a WhatsApp number…</option>
-                    {opts.options.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
-                  </select>
-                ) : (
-                  <div className={`wz-opts g2 ${tried && !pick ? "nc-missing" : ""}`} role="radiogroup" aria-labelledby="nc-num">
-                    {opts.options.map((o) => (
-                      <button type="button" key={o.key} role="radio" aria-checked={f.key === o.key} className={`wz-opt ${f.key === o.key ? "on" : ""}`} onClick={() => setF({ ...f, key: o.key })}>
-                        <b>{o.testOnly ? `${o.agent} · no number` : `Number ending ${o.last4 ?? "?"}`}</b>
-                        <small>{o.testOnly ? "Test campaign only: it won’t send" : <>{o.agent}{o.status ? <> · <span className={o.status === "ok" ? "t-okc" : "t-warnc"}>● {NUMBER_STATUS[o.status]?.[0] ?? o.status}</span></> : null}</>}</small>
-                      </button>
-                    ))}
-                  </div>
-                )
-              ) : (
-                <div className="wz-fixed"><b>Your number ending {opts.mine.phone_last4 ?? "?"}</b><span className="muted small"><span className={opts.mine.status === "ok" ? "t-okc" : "t-warnc"}>● {NUMBER_STATUS[opts.mine.status]?.[0] ?? opts.mine.status}</span></span></div>
-              )}
-              {tried && !pick ? <span className="hint wf-bad">Choose the number this campaign sends from.</span>
-                : <span className="hint">Every message goes from this one number, and replies go to its agent.{isAdmin && opts.without.length && !opts.test ? ` Not listed (no number yet): ${opts.without.map((x) => x.full_name).join(", ")}.` : ""}</span>}
-            </div>
-            <Field label={<><span className="nc-n">3</span>Campaign name</>} id="nc-name" hint={f.custom ? "Only you and your admins see this." : "We’ve suggested one; type over it if you like. Only you and your admins see it."}>
-              <input id="nc-name" className={`input ${tried && !f.name.trim() ? "input-bad" : ""}`} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value, custom: true })} placeholder="e.g. Durbanville valuations – March" />
-            </Field>
-          </>
-        )}
-      </form>
-    </Modal>
-  );
-}
+export const suggestName = (goal) => `${GOALS.find((g) => g[0] === goal)?.[1] ?? "Campaign"} – ${monthName()}`;
 
 // ---------- Duplicate (AGT-11) ----------
 // Agents duplicate their own campaigns; admins any. Branch Owners can't create campaigns, so they can't duplicate.
@@ -334,7 +247,7 @@ export async function copyCampaign(campaign, { name, agentId, numberId = null })
   const { start_date, ...schedule } = campaign.schedule ?? {}; // a start date belongs to the old campaign
   const copy = await supabase.from("campaigns").insert({
     name, goal: campaign.goal, agent_id: agentId, number_id: numberId, brief: campaign.brief ?? {}, schedule,
-    wizard_step: 2, is_demo: !!campaign.is_demo, // demo copies are cleared with the demo data
+    wizard_step: 4, is_demo: !!campaign.is_demo, // goal, audience and messages come with the copy: next is a fresh list // demo copies are cleared with the demo data
   }).select("id").single().then(must);
   const rows = [1, 2, 3].map((p) => {
     const m = (msgs ?? []).find((x) => x.position === p);
