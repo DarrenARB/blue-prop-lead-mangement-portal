@@ -3,6 +3,7 @@ import { must, supabase } from "../lib/supabase";
 import { useAuth } from "../lib/auth";
 import { usePresentMode } from "../lib/present";
 import { downloadJobCardPdf } from "../lib/jobCardPdf";
+import { downloadValuePdf, loadValueData } from "../lib/valuePdf";
 import Showcases from "./Showcases";
 import { GROUP_LABEL, PLAN_STATUS, fmtDate, fmtR } from "../lib/format";
 import { Badge, CopyButton, ErrorNote, Field, Icon, ICONS, Modal, Spinner, useToast } from "../components/ui";
@@ -99,10 +100,14 @@ export default function Plan() {
           </p>
         </div>
         <div className="row">
-          <button className="btn" disabled={pdfBusy} onClick={async () => {
+          <button className="btn" disabled={!!pdfBusy} onClick={async () => {
             setPdfBusy(true);
             try { await downloadJobCardPdf(items, extras); } catch (e) { toast(e.message, "bad"); } finally { setPdfBusy(false); }
-          }}><Icon d={ICONS.download} />{pdfBusy ? "Making PDF…" : "Download PDF"}</button>
+          }}><Icon d={ICONS.download} />{pdfBusy === true ? "Making PDF…" : "Download PDF"}</button>
+          {showMoney && <button className="btn" disabled={pdfBusy === "value"} title="Every signed-off item with its value, for sending to the client" onClick={async () => {
+            setPdfBusy("value");
+            try { await downloadValuePdf(await loadValueData(supabase)); } catch (e) { toast(e.message, "bad"); } finally { setPdfBusy(false); }
+          }}><Icon d={ICONS.download} />{pdfBusy === "value" ? "Making PDF…" : "Signed-off work with values"}</button>}
           {showMoney && <button className="btn" onClick={() => setEditValue(true)}>Project value</button>}
           {showMoney && <button className="btn" onClick={() => setUpdate(true)}>Client update</button>}
         </div>
